@@ -30,6 +30,10 @@ one internal backend workflow. It stores a source-backed `PRICED` proposal
 before rendering and records `RENDERED` only when its matching DOCX/PDF paths
 are safely available. It remains unavailable from a route, worker, or UI until
 a later reviewed workflow adds those boundaries.
+Phase 14 adds the localhost internal portal's fail-closed Microsoft Entra
+authentication foundation: signed sessions, a CSRF-protected logout, and a
+reviewer allowlist for later approval actions. It does not add a proposal
+route, portal screen, reviewer approval, or remote access.
 A live extraction call requires an administrator-configured provider and pinned
 model ID; tests never call an LLM. The product does not yet contain proposal
 generation through a user-facing route, customer enquiry routes, or installer
@@ -78,9 +82,12 @@ only the internal portal is published at `http://127.0.0.1:8080`; PostgreSQL
 and Gotenberg have no host ports.
 
 1. Copy `docker/.env.template` to the ignored `docker/.env` file.
-2. Create the ignored `docker/secrets/db_password` and
-   `docker/secrets/llm_api_key` files with the values supplied by the installing
-   administrator. Do not commit these files or put the values in `.env`.
+2. Create the ignored `docker/secrets/db_password`,
+   `docker/secrets/llm_api_key`, `docker/secrets/entra_client_secret`, and
+   `docker/secrets/auth_session_secret` files. Configure the non-secret Entra
+   tenant/client IDs and reviewer allowlist in `docker/.env`. See the
+   administrator guide before starting the authenticated portal. Do not commit
+   secret files or put their values in `.env`.
 3. Start the runtime from the repository root:
 
    ```powershell
