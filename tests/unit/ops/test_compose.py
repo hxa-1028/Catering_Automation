@@ -18,6 +18,8 @@ def test_compose_declares_local_only_five_service_runtime() -> None:
     assert "catering_db_data" in compose
     assert "catering_docstore" in compose
     assert "catering_net" in compose
+    assert "auth_session_secret" in compose
+    assert "entra_client_secret" in compose
 
 
 def test_compose_pins_external_images_and_does_not_publish_internal_ports() -> None:

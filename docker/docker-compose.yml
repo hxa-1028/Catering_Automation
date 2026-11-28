@@ -67,9 +67,17 @@ services:
       CATERING_LLM_PROVIDER: ${LLM_PROVIDER:-anthropic}
       CATERING_LLM_MODEL: ${LLM_MODEL:-}
       CATERING_GOTENBERG_URL: http://docconv:3000
+      CATERING_IDENTITY_PROVIDER: entra
+      CATERING_ENTRA_TENANT_ID: ${ENTRA_TENANT_ID:-}
+      CATERING_ENTRA_CLIENT_ID: ${ENTRA_CLIENT_ID:-}
+      CATERING_ENTRA_CLIENT_SECRET_FILE: /run/secrets/entra_client_secret
+      CATERING_AUTH_SESSION_SECRET_FILE: /run/secrets/auth_session_secret
+      CATERING_REVIEWER_ALLOWLIST: ${REVIEWER_ALLOWLIST:-}
     secrets:
       - db_password
       - llm_api_key
+      - entra_client_secret
+      - auth_session_secret
     volumes:
       - catering_docstore:/data/docstore
     ports:
@@ -151,3 +159,7 @@ secrets:
     file: ./secrets/db_password
   llm_api_key:
     file: ./secrets/llm_api_key
+  entra_client_secret:
+    file: ./secrets/entra_client_secret
+  auth_session_secret:
+    file: ./secrets/auth_session_secret
