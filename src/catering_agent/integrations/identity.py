@@ -160,5 +160,5 @@ def create_identity_provider(settings: Settings) -> EntraIdentityProvider:
         tenant_id=str(settings.entra_tenant_id),
         client_id=str(settings.entra_client_id),
         client_secret=client_secret,
-        redirect_uri=f"http://127.0.0.1:{settings.app_port}/auth/callback",
+        redirect_uri=f"http://localhost:{settings.app_port}/auth/callback",
     )
