@@ -39,7 +39,7 @@ def test_entra_provider_uses_form_post_and_normalizes_identity(
         tenant_id="tenant",
         client_id="client",
         client_secret="sanitized-secret",
-        redirect_uri="http://127.0.0.1:8080/auth/callback",
+        redirect_uri="http://localhost:8080/auth/callback",
     )
     application = FakeMsalApplication()
     monkeypatch.setattr(provider, "_application", lambda: application)
@@ -48,7 +48,7 @@ def test_entra_provider_uses_form_post_and_normalizes_identity(
     identity = provider.complete_sign_in(sign_in.flow, {"code": "ok", "state": "s"})
 
     assert application.response_mode == "form_post"
-    assert application.redirect_uri == "http://127.0.0.1:8080/auth/callback"
+    assert application.redirect_uri == "http://localhost:8080/auth/callback"
     assert application.scopes == ["openid", "profile", "email", "User.Read"]
     assert identity.username == "reviewer@example.test"
 

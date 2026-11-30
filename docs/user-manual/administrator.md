@@ -26,7 +26,7 @@ ENTRA_CLIENT_ID=<web app registration GUID>
 REVIEWER_ALLOWLIST=reviewer1@client.example,reviewer2@client.example
 ```
 
-Register `http://127.0.0.1:8080/auth/callback` as the web application redirect
+Register `http://localhost:8080/auth/callback` as the web application redirect
 URI in Microsoft Entra (replace `8080` if `APP_PORT` differs). Configure the
 application for the client organization and delegated `User.Read` permission.
 The administrator must provide the tenant ID, client ID, client secret, and
@@ -66,9 +66,11 @@ The app is available only at `http://127.0.0.1:8080`. `GET /healthz` confirms
 that its process is running. `GET /readyz` confirms the database, migration
 head, pgvector extension, document converter, required secrets, configured
 identity values, and active catalog version. The app fails closed when identity
-configuration is missing. `GET /auth/login` starts the Entra sign-in flow.
-This phase establishes authentication only; it does not provide proposal
-screens or approval actions.
+configuration is missing. Start the Entra sign-in flow at
+`http://localhost:8080/auth/login` (replace `8080` if `APP_PORT` differs),
+because this exact localhost origin is registered with Entra. This phase
+establishes authentication only; it does not provide proposal screens or
+approval actions.
 
 ## Local prototype catalog ingestion
 
