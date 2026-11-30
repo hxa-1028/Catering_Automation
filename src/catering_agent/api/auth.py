@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import secrets
 from collections.abc import Mapping, MutableMapping
+from time import monotonic
 from typing import Annotated, Any
 from urllib.parse import parse_qs
 
@@ -17,9 +18,10 @@ from catering_agent.integrations.identity import (
     IdentityProvider,
 )
 
-_AUTH_FLOW_SESSION_KEY = "entra_auth_flow"
 _CSRF_SESSION_KEY = "csrf_token"
 _IDENTITY_SESSION_KEY = "identity"
+_AUTH_FLOW_TTL_SECONDS = 600
+_MAX_PENDING_AUTH_FLOWS = 100
 
 
 def require_authenticated_identity(request: Request) -> AuthenticatedIdentity:
@@ -53,12 +55,15 @@ def create_auth_router(identity_provider: IdentityProvider | None) -> APIRouter:
     """Create login/session routes with no proposal or business-data access."""
 
     router = APIRouter(prefix="/auth", tags=["authentication"])
+    # shortcut: process-local flow storage is for the single-container prototype;
+    # replace it with a shared TTL store before running multiple app instances.
+    pending_flows: dict[str, tuple[float, dict[str, object]]] = {}
 
     @router.get("/login")
     def login(request: Request) -> RedirectResponse:
         provider = _provider_or_unavailable(identity_provider)
         sign_in = provider.start_sign_in()
-        _session(request)[_AUTH_FLOW_SESSION_KEY] = sign_in.flow
+        _store_pending_flow(pending_flows, sign_in.flow)
         return RedirectResponse(
             sign_in.authorization_url, status_code=status.HTTP_302_FOUND
         )
@@ -66,13 +71,6 @@ def create_auth_router(identity_provider: IdentityProvider | None) -> APIRouter:
     @router.post("/callback")
     async def callback(request: Request) -> JSONResponse:
         provider = _provider_or_unavailable(identity_provider)
-        session = _session(request)
-        flow = session.pop(_AUTH_FLOW_SESSION_KEY, None)
-        if not isinstance(flow, Mapping):
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="login session is missing or expired",
-            )
         try:
             if request.headers.get("content-type", "").split(";", 1)[0] != (
                 "application/x-www-form-urlencoded"
@@ -81,15 +79,21 @@ def create_auth_router(identity_provider: IdentityProvider | None) -> APIRouter:
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail="identity response is invalid",
                 )
-            identity = provider.complete_sign_in(
-                flow, _authorization_response(await request.body())
-            )
+            response = _authorization_response(await request.body())
+            flow = _take_pending_flow(pending_flows, response.get("state"))
+            if flow is None:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="login session is missing or expired",
+                )
+            identity = provider.complete_sign_in(flow, response)
         except IdentityAuthenticationError as error:
-            session.clear()
+            _session(request).clear()
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="sign-in could not be completed",
             ) from error
+        session = _session(request)
         session[_IDENTITY_SESSION_KEY] = identity.to_session()
         session[_CSRF_SESSION_KEY] = secrets.token_urlsafe(32)
         return JSONResponse({"status": "authenticated"})
@@ -185,3 +189,37 @@ def _authorization_response(body: bytes) -> dict[str, str]:
             detail="identity response is invalid",
         )
     return {key: value[0] for key, value in values.items()}
+
+
+def _store_pending_flow(
+    pending_flows: dict[str, tuple[float, dict[str, object]]],
+    flow: Mapping[str, object],
+) -> None:
+    state = flow.get("state")
+    if not isinstance(state, str) or not state:
+        raise IdentityAuthenticationError(
+            "identity provider did not create login state"
+        )
+    now = monotonic()
+    _prune_pending_flows(pending_flows, now)
+    while len(pending_flows) >= _MAX_PENDING_AUTH_FLOWS:
+        pending_flows.pop(next(iter(pending_flows)))
+    pending_flows[state] = (now, dict(flow))
+
+
+def _take_pending_flow(
+    pending_flows: dict[str, tuple[float, dict[str, object]]], state: object
+) -> dict[str, object] | None:
+    if not isinstance(state, str) or not state:
+        return None
+    _prune_pending_flows(pending_flows, monotonic())
+    entry = pending_flows.pop(state, None)
+    return entry[1] if entry is not None else None
+
+
+def _prune_pending_flows(
+    pending_flows: dict[str, tuple[float, dict[str, object]]], now: float
+) -> None:
+    for state, (created_at, _) in tuple(pending_flows.items()):
+        if now - created_at >= _AUTH_FLOW_TTL_SECONDS:
+            pending_flows.pop(state)

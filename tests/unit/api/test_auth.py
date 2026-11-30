@@ -56,6 +56,21 @@ def test_login_callback_and_authenticated_identity(tmp_path: Path) -> None:
     assert identity.json()["csrf_token"]
 
 
+def test_callback_uses_server_side_flow_when_entra_post_omits_session_cookie(
+    tmp_path: Path,
+) -> None:
+    client = TestClient(_app(tmp_path), follow_redirects=False)
+
+    client.get("/auth/login")
+    client.cookies.clear()
+    callback = client.post(
+        "/auth/callback", data={"code": "ok", "state": "expected-state"}
+    )
+
+    assert callback.status_code == 200
+    assert client.get("/auth/me").status_code == 200
+
+
 def test_missing_or_invalid_session_cannot_access_identity(tmp_path: Path) -> None:
     client = TestClient(_app(tmp_path))
 
