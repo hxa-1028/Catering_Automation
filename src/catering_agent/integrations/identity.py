@@ -8,7 +8,7 @@ from typing import Any, Protocol
 
 from catering_agent.config import Settings
 
-_ENTRA_SCOPES = ("openid", "profile", "email", "User.Read")
+_ENTRA_SCOPES = ("User.Read",)
 
 
 class IdentityConfigurationError(RuntimeError):
