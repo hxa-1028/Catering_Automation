@@ -49,7 +49,7 @@ def test_entra_provider_uses_form_post_and_normalizes_identity(
 
     assert application.response_mode == "form_post"
     assert application.redirect_uri == "http://localhost:8080/auth/callback"
-    assert application.scopes == ["openid", "profile", "email", "User.Read"]
+    assert application.scopes == ["User.Read"]
     assert identity.username == "reviewer@example.test"
 
 
