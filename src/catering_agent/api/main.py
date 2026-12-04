@@ -5,6 +5,7 @@ from fastapi.responses import JSONResponse
 from starlette.middleware.sessions import SessionMiddleware
 
 from catering_agent.api.auth import create_auth_router
+from catering_agent.api.portal import create_portal_router
 from catering_agent.config import Settings, get_settings
 from catering_agent.constants import APP_NAME
 from catering_agent.integrations.identity import (
@@ -71,6 +72,7 @@ def create_app(
         )
 
     app.include_router(create_auth_router(active_identity_provider))
+    app.include_router(create_portal_router())
 
     return app
 

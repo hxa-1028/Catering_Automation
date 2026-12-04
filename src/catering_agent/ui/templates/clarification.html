@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% block title %}Draft needs input · Catering Proposal Agent{% endblock %}
+{% block content %}
+  <h1>Draft needs input</h1>
+  <section class="card notice warning">
+    <p class="status">{{ result.status }}</p>
+    <p>No proposal draft was created. The system did not fill in missing or ambiguous business information.</p>
+    {% if result.needs_input %}
+      <ul>
+        {% for item in result.needs_input %}
+          <li><strong>{{ item.field }}</strong>: {{ item.reason }}</li>
+        {% endfor %}
+      </ul>
+    {% else %}
+      <p>Provide a menu preference that allows the constrained workflow to select from eligible approved menus.</p>
+    {% endif %}
+  </section>
+  <p><a href="/portal">Return to the draft form</a></p>
+{% endblock %}

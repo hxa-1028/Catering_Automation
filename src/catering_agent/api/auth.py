@@ -9,7 +9,7 @@ from typing import Annotated, Any
 from urllib.parse import parse_qs
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
-from fastapi.responses import JSONResponse, RedirectResponse, Response
+from fastapi.responses import RedirectResponse, Response
 
 from catering_agent.config import Settings
 from catering_agent.integrations.identity import (
@@ -51,6 +51,22 @@ def require_reviewer(request: Request) -> AuthenticatedIdentity:
     return identity
 
 
+def csrf_token(request: Request) -> str:
+    """Return the current session token for a same-origin HTML form."""
+
+    return _csrf_token(request)
+
+
+def validate_csrf_token(request: Request, token: str | None) -> None:
+    """Reject a state-changing request without its session-bound CSRF token."""
+
+    if token is None or not secrets.compare_digest(token, _csrf_token(request)):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="CSRF token is invalid",
+        )
+
+
 def create_auth_router(identity_provider: IdentityProvider | None) -> APIRouter:
     """Create login/session routes with no proposal or business-data access."""
 
@@ -69,7 +85,7 @@ def create_auth_router(identity_provider: IdentityProvider | None) -> APIRouter:
         )
 
     @router.post("/callback")
-    async def callback(request: Request) -> JSONResponse:
+    async def callback(request: Request) -> RedirectResponse:
         provider = _provider_or_unavailable(identity_provider)
         try:
             if request.headers.get("content-type", "").split(";", 1)[0] != (
@@ -96,7 +112,7 @@ def create_auth_router(identity_provider: IdentityProvider | None) -> APIRouter:
         session = _session(request)
         session[_IDENTITY_SESSION_KEY] = identity.to_session()
         session[_CSRF_SESSION_KEY] = secrets.token_urlsafe(32)
-        return JSONResponse({"status": "authenticated"})
+        return RedirectResponse("/portal", status_code=status.HTTP_303_SEE_OTHER)
 
     @router.get("/me")
     def current_identity(
@@ -119,13 +135,7 @@ def create_auth_router(identity_provider: IdentityProvider | None) -> APIRouter:
         _: Annotated[AuthenticatedIdentity, Depends(require_authenticated_identity)],
         x_csrf_token: Annotated[str | None, Header()] = None,
     ) -> Response:
-        if x_csrf_token is None or not secrets.compare_digest(
-            x_csrf_token, _csrf_token(request)
-        ):
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="CSRF token is invalid",
-            )
+        validate_csrf_token(request, x_csrf_token)
         _session(request).clear()
         return Response(status_code=status.HTTP_204_NO_CONTENT)
 

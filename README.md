@@ -34,9 +34,17 @@ Phase 14 adds the localhost internal portal's fail-closed Microsoft Entra
 authentication foundation: signed sessions, a CSRF-protected logout, and a
 reviewer allowlist for later approval actions. It does not add a proposal
 route, portal screen, reviewer approval, or remote access.
+Phase 15 adds the first authenticated internal review portal at `/portal`.
+An internal user selects an active approved regional context, submits an event
+brief to the existing constrained draft workflow, receives clarification when
+the workflow cannot safely continue, and reviews stored rendered drafts with
+line-item provenance and DOCX/PDF downloads. It has no price edits, approval,
+override, export, customer-enquiry, or remote-access action. The prototype
+template mount contains only the sanitized sample templates; configuring real
+client templates remains an approved-source onboarding task.
 A live extraction call requires an administrator-configured provider and pinned
-model ID; tests never call an LLM. The product does not yet contain proposal
-generation through a user-facing route, customer enquiry routes, or installer
+model ID; tests never call an LLM. The product does not yet contain customer
+enquiry routes, reviewer approval and overrides, proposal export, or installer
 automation.
 
 The product will be delivered as a dedicated, isolated deployment for each
@@ -104,3 +112,7 @@ docker compose --env-file docker/.env -f docker/docker-compose.yml run --rm work
 After a valid catalog is activated, `/readyz` returns HTTP 200. Never use the
 bundled sample as business data; real client source files must be approved,
 declared, and ingested through their supported adapter.
+
+When Entra is configured, open `http://localhost:8080/auth/login`. A successful
+sign-in redirects to the internal review portal at
+`http://localhost:8080/portal`.

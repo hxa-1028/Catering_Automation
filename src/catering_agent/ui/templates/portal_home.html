@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+{% block title %}Draft proposals · Catering Proposal Agent{% endblock %}
+{% block content %}
+  <h1>Draft proposal</h1>
+  <p class="notice">This portal creates an internal draft only. A salesperson must review and approve every proposal before it is sent.</p>
+  <section class="card">
+    <h2>New event brief</h2>
+    {% if contexts %}
+      <form method="post" action="/portal/drafts">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <label for="context_key">Approved regional context</label>
+        <select id="context_key" name="context_key" required>
+          {% for context in contexts %}
+            <option value="{{ loop.index0 }}">{{ context.region_spec_id }} · version {{ context.region_spec_version }} · {{ context.preferred_language }}</option>
+          {% endfor %}
+        </select>
+        <label for="brief_text">Event brief</label>
+        <textarea id="brief_text" name="brief_text" required placeholder="Describe the event, venue, date, guest count, service style, and menu preferences."></textarea>
+        <button type="submit">Create internal draft</button>
+      </form>
+    {% else %}
+      <p class="notice warning">No approved regional context is active. Ask an administrator to ingest and activate the approved catalog.</p>
+    {% endif %}
+  </section>
+
+  <section class="card">
+    <h2>Persisted drafts</h2>
+    {% if proposals %}
+      <table>
+        <thead><tr><th>Proposal</th><th>Status</th><th>Total</th><th>Created</th></tr></thead>
+        <tbody>
+          {% for proposal in proposals %}
+            <tr>
+              <td><a href="/portal/proposals/{{ proposal.proposal_id }}">{{ proposal.proposal_id }}</a></td>
+              <td class="status">{{ proposal.status }}</td>
+              <td>{% if proposal.total_amount is not none %}{{ proposal.currency }} {{ proposal.total_amount }}{% else %}—{% endif %}</td>
+              <td>{{ proposal.created_at }}</td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    {% else %}
+      <p class="muted">No persisted drafts are available yet.</p>
+    {% endif %}
+  </section>
+{% endblock %}
