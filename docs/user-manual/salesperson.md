@@ -1,0 +1,43 @@
+# Salesperson portal guide
+
+## Purpose
+
+The internal portal creates a draft proposal from an event brief. It does not
+send a proposal to a customer. A salesperson must review and approve every
+proposal before it is sent.
+
+## Before you begin
+
+- Use the local portal address supplied by your administrator.
+- Sign in with the organization account configured for this deployment.
+- Use an approved regional context that matches the event. Do not use a
+  context merely because a client's name or language appears to match it.
+
+## Create a draft
+
+1. Open the portal and sign in. After successful sign-in, the **Draft
+   proposal** page opens.
+2. Select the approved regional context shown for the event.
+3. Enter the event details in **Event brief**, including the venue, date,
+   guest count, event type, service style, and menu preferences where known.
+4. Select **Create internal draft**.
+5. If the page displays **Draft needs input**, provide the requested
+   information and submit a revised brief. The system does not invent missing
+   event, venue, menu, or price details.
+6. If a draft is created, review it before relying on it. The portal displays
+   the original brief, extracted values, regional context, line items, total,
+   warnings, and approved-source references.
+
+## Read a draft safely
+
+- Follow each line item's source reference before relying on it.
+- Use **Download DOCX draft** or **Download PDF draft** only as review copies.
+  The DOCX is the authoritative generated artifact.
+- A draft is not approved, exported, or sent. This portal version has no
+  price-edit or approval button.
+
+## If something is unavailable
+
+If the portal says an approved catalog or draft generation is unavailable,
+stop and contact the installing administrator. Do not replace missing values
+with estimates or manually treat a failed draft as approved.

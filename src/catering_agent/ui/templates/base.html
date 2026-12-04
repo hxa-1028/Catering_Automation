@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{% block title %}Catering Proposal Agent{% endblock %}</title>
+    <style>
+      :root { color-scheme: light; font-family: system-ui, sans-serif; color: #1f2937; background: #f3f4f6; }
+      body { margin: 0; }
+      header { background: #16324f; color: white; padding: 1rem 2rem; display: flex; justify-content: space-between; gap: 1rem; align-items: center; }
+      header a { color: white; text-decoration: none; font-weight: 700; }
+      main { max-width: 70rem; margin: 2rem auto; padding: 0 1rem 3rem; }
+      h1, h2 { color: #16324f; }
+      .card { background: white; border-radius: .5rem; box-shadow: 0 1px 3px #0002; padding: 1.25rem; margin: 1rem 0; }
+      .notice { border-left: .3rem solid #2563eb; background: #eff6ff; padding: 1rem; }
+      .warning { border-left-color: #b45309; background: #fffbeb; }
+      label { display: block; font-weight: 600; margin: .8rem 0 .3rem; }
+      textarea, select { width: 100%; box-sizing: border-box; padding: .65rem; border: 1px solid #94a3b8; border-radius: .25rem; font: inherit; }
+      textarea { min-height: 10rem; resize: vertical; }
+      button { margin-top: 1rem; padding: .65rem 1rem; border: 0; border-radius: .25rem; color: white; background: #1d4ed8; font: inherit; font-weight: 700; cursor: pointer; }
+      table { width: 100%; border-collapse: collapse; }
+      th, td { border-bottom: 1px solid #d1d5db; padding: .6rem; text-align: left; vertical-align: top; }
+      th { color: #334155; }
+      code, .muted { color: #475569; }
+      .status { font-weight: 700; }
+      pre { white-space: pre-wrap; font: inherit; background: #f8fafc; padding: 1rem; border-radius: .25rem; }
+      dl { display: grid; grid-template-columns: minmax(11rem, 1fr) 3fr; gap: .5rem 1rem; }
+      dt { font-weight: 700; }
+      @media (max-width: 44rem) { header { padding: 1rem; } dl { grid-template-columns: 1fr; gap: .2rem; } }
+    </style>
+  </head>
+  <body>
+    <header>
+      <a href="/portal">Catering Proposal Agent</a>
+      <span>{{ identity.display_name }} · internal portal</span>
+    </header>
+    <main>
+      {% block content %}{% endblock %}
+    </main>
+  </body>
+</html>

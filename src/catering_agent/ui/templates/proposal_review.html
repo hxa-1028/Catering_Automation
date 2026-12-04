@@ -1,0 +1,83 @@
+{% extends "base.html" %}
+{% block title %}{{ proposal.proposal_id }} · Catering Proposal Agent{% endblock %}
+{% block content %}
+  <h1>Internal draft review</h1>
+  <p class="notice">This is a source-backed draft. Approval, overrides, and export are not available in this phase.</p>
+  <section class="card">
+    <h2>Proposal status</h2>
+    <dl>
+      <dt>ID</dt><dd><code>{{ proposal.proposal_id }}</code></dd>
+      <dt>Status</dt><dd class="status">{{ proposal.status }}</dd>
+      <dt>Regional specification</dt><dd>{{ proposal.region_spec_id }} · version {{ proposal.region_spec_version }}</dd>
+      <dt>Locale / currency / timezone</dt><dd>{{ proposal.locale }} · {{ proposal.currency }} · {{ proposal.timezone }}</dd>
+      <dt>Catalog / rules</dt><dd>{{ proposal.catalog_version }} · {{ proposal.rules_version }}</dd>
+    </dl>
+  </section>
+
+  <section class="card">
+    <h2>Original event brief</h2>
+    <pre>{{ proposal.original_brief_text or "No original brief was stored." }}</pre>
+  </section>
+
+  <section class="card">
+    <h2>Extracted brief</h2>
+    <dl>
+      <dt>Client</dt><dd>{{ proposal.brief.client_name or "NEEDS INPUT" }}</dd>
+      <dt>Contact</dt><dd>{{ proposal.brief.client_contact or "—" }}</dd>
+      <dt>Date</dt><dd>{{ proposal.brief.event_date or "NEEDS INPUT" }}</dd>
+      <dt>Venue</dt><dd>{{ proposal.brief.venue_id or "NEEDS INPUT" }}</dd>
+      <dt>Guest count</dt><dd>{{ proposal.brief.guest_count or "NEEDS INPUT" }}</dd>
+      <dt>Event type</dt><dd>{{ proposal.brief.event_type or "NEEDS INPUT" }}</dd>
+      <dt>Service style</dt><dd>{{ proposal.brief.service_styles | join(", ") or "NEEDS INPUT" }}</dd>
+    </dl>
+  </section>
+
+  <section class="card">
+    <h2>Source-backed line items</h2>
+    <table>
+      <thead><tr><th>Line item</th><th>Quantity</th><th>Unit price</th><th>Total</th><th>Source</th></tr></thead>
+      <tbody>
+        {% for line in proposal.line_items %}
+          <tr>
+            <td>{{ line.line_item_id }}</td>
+            <td>{{ line.quantity }} {{ line.unit }}</td>
+            <td>{{ line.unit_price.currency }} {{ line.unit_price.amount }}</td>
+            <td>{{ line.total.currency }} {{ line.total.amount }}</td>
+            <td><a href="#source-{{ line.source_ref.source_ref_id }}">{{ line.source_ref.source_ref_id }}</a></td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    <p class="status">Total: {% if proposal.total %}{{ proposal.total.currency }} {{ proposal.total.amount }}{% else %}NEEDS INPUT{% endif %}</p>
+  </section>
+
+  {% if proposal.warnings or proposal.needs_input %}
+    <section class="card notice warning">
+      <h2>Warnings and needs input</h2>
+      <ul>
+        {% for warning in proposal.warnings %}<li>{{ warning }}</li>{% endfor %}
+        {% for item in proposal.needs_input %}<li><strong>{{ item.field }}</strong>: {{ item.reason }}</li>{% endfor %}
+      </ul>
+    </section>
+  {% endif %}
+
+  <section class="card">
+    <h2>Approved-source references</h2>
+    {% for source in proposal.source_refs %}
+      <dl id="source-{{ source.source_ref_id }}">
+        <dt>Reference</dt><dd><code>{{ source.source_ref_id }}</code></dd>
+        <dt>Provider/source</dt><dd>{{ source.provider }} · {{ source.provider_source_id }}</dd>
+        <dt>Location</dt><dd>sheet: {{ source.location.sheet or "—" }}; cell range: {{ source.location.cell_range or "—" }}; section: {{ source.location.section or "—" }}; paragraph: {{ source.location.paragraph or "—" }}</dd>
+        <dt>Content hash</dt><dd><code>{{ source.content_hash }}</code></dd>
+      </dl>
+    {% endfor %}
+  </section>
+
+  {% if proposal.docx_path or proposal.pdf_path %}
+    <section class="card">
+      <h2>Generated artifacts</h2>
+      {% if proposal.docx_path %}<p><a href="/portal/proposals/{{ proposal.proposal_id }}/artifacts/docx">Download DOCX draft</a></p>{% endif %}
+      {% if proposal.pdf_path %}<p><a href="/portal/proposals/{{ proposal.proposal_id }}/artifacts/pdf">Download PDF draft</a></p>{% endif %}
+    </section>
+  {% endif %}
+{% endblock %}

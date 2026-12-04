@@ -80,6 +80,7 @@ services:
       - auth_session_secret
     volumes:
       - catering_docstore:/data/docstore
+      - ../data:/app/data:ro
     ports:
       - "127.0.0.1:${APP_PORT}:8080"
     depends_on:

@@ -47,7 +47,8 @@ def test_login_callback_and_authenticated_identity(tmp_path: Path) -> None:
 
     assert login.status_code == 302
     assert login.headers["location"] == "https://identity.example.test/authorize"
-    assert callback.json() == {"status": "authenticated"}
+    assert callback.status_code == 303
+    assert callback.headers["location"] == "/portal"
     assert "httponly" in callback.headers["set-cookie"]
     assert "samesite=lax" in callback.headers["set-cookie"]
     assert identity.status_code == 200
@@ -67,7 +68,7 @@ def test_callback_uses_server_side_flow_when_entra_post_omits_session_cookie(
         "/auth/callback", data={"code": "ok", "state": "expected-state"}
     )
 
-    assert callback.status_code == 200
+    assert callback.status_code == 303
     assert client.get("/auth/me").status_code == 200
 
 

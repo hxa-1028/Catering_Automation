@@ -1,0 +1,249 @@
+from __future__ import annotations
+
+from collections.abc import Mapping
+from datetime import date
+from decimal import Decimal
+from hashlib import sha256
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from catering_agent.agent.draft_generation import DraftGenerationResult
+from catering_agent.agent.pipeline import PipelineResult
+from catering_agent.api import portal
+from catering_agent.api.main import create_app
+from catering_agent.catalog.ingestion import parse_catalog_manifest
+from catering_agent.catalog.resolution import CatalogSnapshot
+from catering_agent.config import Settings
+from catering_agent.domain.models import (
+    EventBrief,
+    Money,
+    Proposal,
+    ProposalLineItem,
+    ProposalStatus,
+    SourceLocation,
+    SourceRef,
+)
+from catering_agent.integrations.identity import (
+    AuthenticatedIdentity,
+    IdentityAuthenticationError,
+    SignInRequest,
+)
+from catering_agent.integrations.local_source import SourceDocument
+
+ROOT = Path(__file__).parents[3]
+
+
+class FakeIdentityProvider:
+    def start_sign_in(self) -> SignInRequest:
+        return SignInRequest(
+            authorization_url="https://identity.example.test/authorize",
+            flow={"state": "expected-state"},
+        )
+
+    def complete_sign_in(
+        self, flow: Mapping[str, object], response: Mapping[str, str]
+    ) -> AuthenticatedIdentity:
+        if flow.get("state") != response.get("state") or response.get("code") != "ok":
+            raise IdentityAuthenticationError("invalid fake identity response")
+        return AuthenticatedIdentity(
+            subject="test-subject",
+            username="reviewer@example.test",
+            display_name="Test Reviewer",
+        )
+
+
+def test_portal_requires_an_authenticated_session(tmp_path: Path) -> None:
+    client = TestClient(_app(tmp_path))
+
+    assert client.get("/portal").status_code == 401
+    assert client.get("/portal/proposals/proposal-001/artifacts/pdf").status_code == 401
+
+
+def test_portal_shows_only_approved_contexts_and_persisted_summaries(
+    tmp_path: Path, monkeypatch: object
+) -> None:
+    monkeypatch.setattr(portal, "_active_snapshot", lambda _: _snapshot())
+    monkeypatch.setattr(portal, "_proposal_summaries", lambda _: ())
+    client = _authenticated_client(tmp_path)
+
+    response = client.get("/portal")
+
+    assert response.status_code == 200
+    assert "sample-us-west" in response.text
+    assert "sample-garden-room" not in response.text
+    assert "Create internal draft" in response.text
+
+
+def test_draft_request_requires_a_valid_csrf_token(
+    tmp_path: Path, monkeypatch: object
+) -> None:
+    monkeypatch.setattr(portal, "_active_snapshot", lambda _: _snapshot())
+    client = _authenticated_client(tmp_path)
+
+    response = client.post(
+        "/portal/drafts",
+        data={"brief_text": "Sanitized event brief", "context_key": "0"},
+    )
+
+    assert response.status_code == 403
+
+
+def test_draft_request_displays_needs_input_without_persisting_a_proposal(
+    tmp_path: Path, monkeypatch: object
+) -> None:
+    monkeypatch.setattr(portal, "_active_snapshot", lambda _: _snapshot())
+    monkeypatch.setattr(portal, "create_brief_extraction_provider", lambda _: object())
+    generated: list[object] = []
+
+    def generate(*_: object, **__: object) -> DraftGenerationResult:
+        generated.append(True)
+        return DraftGenerationResult(
+            pipeline_result=PipelineResult(
+                status="NEEDS_CLARIFICATION",
+                brief=EventBrief(),
+                needs_input=(),
+            )
+        )
+
+    monkeypatch.setattr(portal, "generate_draft", generate)
+    client = _authenticated_client(tmp_path)
+    csrf_token = client.get("/auth/me").json()["csrf_token"]
+
+    response = client.post(
+        "/portal/drafts",
+        data={
+            "csrf_token": csrf_token,
+            "brief_text": "Sanitized event brief",
+            "context_key": "0",
+        },
+    )
+
+    assert response.status_code == 200
+    assert generated == [True]
+    assert "Draft needs input" in response.text
+    assert "No proposal draft was created" in response.text
+
+
+def test_review_page_and_artifact_download_use_persisted_proposal_only(
+    tmp_path: Path, monkeypatch: object
+) -> None:
+    docstore = tmp_path / "docstore"
+    artifact_directory = docstore / "proposal-001"
+    artifact_directory.mkdir(parents=True)
+    pdf_path = artifact_directory / "proposal.pdf"
+    pdf_path.write_bytes(b"%PDF-sanitized")
+    docx_path = artifact_directory / "proposal.docx"
+    docx_path.write_bytes(b"sanitized")
+    proposal_record = _rendered_proposal(docx_path, pdf_path)
+    monkeypatch.setattr(portal, "_DOCSTORE_DIRECTORY", docstore)
+    monkeypatch.setattr(portal, "_proposal_or_not_found", lambda *_: proposal_record)
+    client = _authenticated_client(tmp_path)
+
+    review = client.get("/portal/proposals/proposal-001")
+    artifact = client.get("/portal/proposals/proposal-001/artifacts/pdf")
+
+    assert review.status_code == 200
+    assert "source-001" in review.text
+    assert "USD 20.00" in review.text
+    assert artifact.status_code == 200
+    assert artifact.content == b"%PDF-sanitized"
+
+
+def test_artifact_path_outside_docstore_is_not_served(
+    tmp_path: Path, monkeypatch: object
+) -> None:
+    monkeypatch.setattr(portal, "_DOCSTORE_DIRECTORY", tmp_path / "docstore")
+    proposal_record = _rendered_proposal(
+        tmp_path / "outside.docx", tmp_path / "outside.pdf"
+    )
+    monkeypatch.setattr(portal, "_proposal_or_not_found", lambda *_: proposal_record)
+    client = _authenticated_client(tmp_path)
+
+    assert client.get("/portal/proposals/proposal-001/artifacts/pdf").status_code == 404
+
+
+def _app(tmp_path: Path):
+    session_secret = tmp_path / "auth_session_secret"
+    session_secret.write_text("sanitized-session-signing-secret", encoding="utf-8")
+    return create_app(
+        Settings(
+            _env_file=None,
+            database_url="postgresql+psycopg://unused",
+            auth_session_secret_file=session_secret,
+            reviewer_allowlist=("reviewer@example.test",),
+        ),
+        identity_provider=FakeIdentityProvider(),
+    )
+
+
+def _authenticated_client(tmp_path: Path) -> TestClient:
+    client = TestClient(_app(tmp_path), follow_redirects=False)
+    client.get("/auth/login")
+    callback = client.post(
+        "/auth/callback", data={"code": "ok", "state": "expected-state"}
+    )
+    assert callback.status_code == 303
+    return client
+
+
+def _snapshot() -> CatalogSnapshot:
+    path = ROOT / "data" / "samples" / "catalog.json"
+    content = path.read_bytes()
+    return CatalogSnapshot.from_bundle(
+        parse_catalog_manifest(
+            SourceDocument(
+                provider="local_filesystem",
+                provider_source_id="catalog.json",
+                content_hash=sha256(content).hexdigest(),
+                content=content,
+            )
+        )
+    )
+
+
+def _rendered_proposal(docx_path: Path, pdf_path: Path) -> Proposal:
+    source = SourceRef(
+        source_ref_id="source-001",
+        provider="local_filesystem",
+        provider_source_id="catalog.json",
+        content_hash="0" * 64,
+        location=SourceLocation(section="sanitized"),
+        catalog_version="catalog-001",
+        region_spec_id="region-001",
+        region_spec_version="1",
+    )
+    line = ProposalLineItem(
+        line_item_id="item-001",
+        quantity=Decimal("1"),
+        unit="flat",
+        unit_price=Money(amount=Decimal("20.00"), currency="USD"),
+        total=Money(amount=Decimal("20.00"), currency="USD"),
+        source_ref=source,
+    )
+    return Proposal(
+        proposal_id="proposal-001",
+        status=ProposalStatus.RENDERED,
+        brief=EventBrief(
+            client_name="Sanitized Client",
+            event_date=date(2027, 1, 1),
+            venue_id="venue-001",
+            guest_count=1,
+            event_type="corporate",
+            service_styles=("buffet",),
+        ),
+        region_spec_id="region-001",
+        region_spec_version="1",
+        regional_policy_version="policy-001",
+        catalog_version="catalog-001",
+        rules_version="rules-001",
+        locale="en-US",
+        currency="USD",
+        timezone="America/Los_Angeles",
+        original_brief_text="Sanitized event brief",
+        line_items=(line,),
+        total=Money(amount=Decimal("20.00"), currency="USD"),
+        source_refs=(source,),
+        docx_path=str(docx_path),
+        pdf_path=str(pdf_path),
+    )
