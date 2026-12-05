@@ -33,8 +33,11 @@ proposal before it is sent.
 - Follow each line item's source reference before relying on it.
 - Use **Download DOCX draft** or **Download PDF draft** only as review copies.
   The DOCX is the authoritative generated artifact.
-- A draft is not approved, exported, or sent. This portal version has no
-  price-edit or approval button.
+- A draft is not exported or sent. Start review when it is ready; a configured
+  reviewer performs approval.
+- If a source-backed draft needs correction, request changes with a reason and
+  create a fresh draft. This version does not directly amend price, quantity,
+  inclusion, or totals in a rendered proposal.
 
 ## If something is unavailable
 

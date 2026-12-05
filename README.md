@@ -42,9 +42,16 @@ line-item provenance and DOCX/PDF downloads. It has no price edits, approval,
 override, export, customer-enquiry, or remote-access action. The prototype
 template mount contains only the sanitized sample templates; configuring real
 client templates remains an approved-source onboarding task.
+Phase 16 adds the protected internal review lifecycle: staff can start review
+or request changes with an audit reason, and only an allowlisted reviewer can
+approve a complete rendered, source-backed proposal. Approval remains an
+internal state only: it does not export, share, or send an artifact. A change
+request does not alter a rendered price, quantity, inclusion, or total; it
+requires a new source-backed draft because approved regional re-pricing and
+re-rendering rules are not yet implemented.
 A live extraction call requires an administrator-configured provider and pinned
 model ID; tests never call an LLM. The product does not yet contain customer
-enquiry routes, reviewer approval and overrides, proposal export, or installer
+enquiry routes, applied reviewer overrides, proposal export, or installer
 automation.
 
 The product will be delivered as a dedicated, isolated deployment for each

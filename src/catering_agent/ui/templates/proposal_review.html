@@ -2,7 +2,7 @@
 {% block title %}{{ proposal.proposal_id }} · Catering Proposal Agent{% endblock %}
 {% block content %}
   <h1>Internal draft review</h1>
-  <p class="notice">This is a source-backed draft. Approval, overrides, and export are not available in this phase.</p>
+  <p class="notice">This is a source-backed internal draft. Approval never sends or exports it to a customer.</p>
   <section class="card">
     <h2>Proposal status</h2>
     <dl>
@@ -60,6 +60,59 @@
       </ul>
     </section>
   {% endif %}
+
+  <section class="card">
+    <h2>Review actions</h2>
+    {% if proposal.status == "RENDERED" %}
+      <p>Start the internal review after checking the draft and its sources.</p>
+      <form method="post" action="/portal/proposals/{{ proposal.proposal_id }}/review">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="action" value="start_review">
+        <button type="submit">Start review</button>
+      </form>
+    {% elif proposal.status == "IN_REVIEW" %}
+      <p>Request a corrected source-backed draft if any value needs amendment.</p>
+      <form method="post" action="/portal/proposals/{{ proposal.proposal_id }}/review">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="action" value="request_changes">
+        <label for="reason">Reason for requested changes</label>
+        <textarea id="reason" name="reason" required></textarea>
+        <button type="submit">Request changes</button>
+      </form>
+      {% if is_reviewer %}
+        <form method="post" action="/portal/proposals/{{ proposal.proposal_id }}/review">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <input type="hidden" name="action" value="approve">
+          <button type="submit">Approve internal proposal</button>
+        </form>
+      {% endif %}
+    {% elif proposal.status == "CHANGES_REQUESTED" %}
+      <p class="notice warning">Changes were requested. Create a fresh source-backed draft before it can be reviewed or approved.</p>
+    {% elif proposal.status == "APPROVED" %}
+      <p class="notice">This proposal is approved for internal handling. Export and customer delivery are not available in this phase.</p>
+    {% endif %}
+  </section>
+
+  <section class="card">
+    <h2>Audit history</h2>
+    {% if audit_events %}
+      <table>
+        <thead><tr><th>When</th><th>Actor</th><th>Transition</th><th>Reason</th></tr></thead>
+        <tbody>
+          {% for event in audit_events %}
+            <tr>
+              <td>{{ event.occurred_at }}</td>
+              <td>{{ event.actor_id }}</td>
+              <td>{{ event.from_status or "—" }} → {{ event.to_status }}</td>
+              <td>{{ event.reason or "—" }}</td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    {% else %}
+      <p>No review actions have been recorded yet.</p>
+    {% endif %}
+  </section>
 
   <section class="card">
     <h2>Approved-source references</h2>

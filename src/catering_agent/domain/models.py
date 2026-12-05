@@ -328,7 +328,15 @@ class Proposal(BaseModel):
 
     @model_validator(mode="after")
     def priced_proposals_are_complete_and_reproducible(self) -> Proposal:
-        if self.status not in {ProposalStatus.PRICED, ProposalStatus.RENDERED}:
+        complete_statuses = {
+            ProposalStatus.PRICED,
+            ProposalStatus.RENDERED,
+            ProposalStatus.IN_REVIEW,
+            ProposalStatus.CHANGES_REQUESTED,
+            ProposalStatus.APPROVED,
+            ProposalStatus.EXPORTED,
+        }
+        if self.status not in complete_statuses:
             return self
         if self.needs_input:
             raise ValueError("priced proposals cannot contain unresolved input")
@@ -368,8 +376,8 @@ class Proposal(BaseModel):
             raise ValueError("proposal line items require proposal source references")
         if len({line.line_item_id for line in self.line_items}) != len(self.line_items):
             raise ValueError("proposal line item IDs must be unique")
-        if self.status == ProposalStatus.RENDERED and (
+        if self.status in complete_statuses - {ProposalStatus.PRICED} and (
             not self.docx_path or not self.pdf_path
         ):
-            raise ValueError("rendered proposals require DOCX and PDF artifacts")
+            raise ValueError("reviewable proposals require DOCX and PDF artifacts")
         return self

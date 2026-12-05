@@ -35,6 +35,9 @@ ROOT = Path(__file__).parents[3]
 
 
 class FakeIdentityProvider:
+    def __init__(self, username: str = "reviewer@example.test") -> None:
+        self.username = username
+
     def start_sign_in(self) -> SignInRequest:
         return SignInRequest(
             authorization_url="https://identity.example.test/authorize",
@@ -48,7 +51,7 @@ class FakeIdentityProvider:
             raise IdentityAuthenticationError("invalid fake identity response")
         return AuthenticatedIdentity(
             subject="test-subject",
-            username="reviewer@example.test",
+            username=self.username,
             display_name="Test Reviewer",
         )
 
@@ -138,6 +141,7 @@ def test_review_page_and_artifact_download_use_persisted_proposal_only(
     proposal_record = _rendered_proposal(docx_path, pdf_path)
     monkeypatch.setattr(portal, "_DOCSTORE_DIRECTORY", docstore)
     monkeypatch.setattr(portal, "_proposal_or_not_found", lambda *_: proposal_record)
+    monkeypatch.setattr(portal, "_proposal_audit_events", lambda *_: ())
     client = _authenticated_client(tmp_path)
 
     review = client.get("/portal/proposals/proposal-001")
@@ -148,6 +152,59 @@ def test_review_page_and_artifact_download_use_persisted_proposal_only(
     assert "USD 20.00" in review.text
     assert artifact.status_code == 200
     assert artifact.content == b"%PDF-sanitized"
+
+
+def test_review_actions_are_csrf_protected_and_pass_the_signed_in_actor(
+    tmp_path: Path, monkeypatch: object
+) -> None:
+    calls: list[dict[str, object]] = []
+    monkeypatch.setattr(
+        portal,
+        "transition_proposal",
+        lambda **kwargs: calls.append(kwargs),
+    )
+    client = _authenticated_client(tmp_path)
+    token = client.get("/auth/me").json()["csrf_token"]
+
+    missing_csrf = client.post(
+        "/portal/proposals/proposal-001/review", data={"action": "start_review"}
+    )
+    started = client.post(
+        "/portal/proposals/proposal-001/review",
+        data={"csrf_token": token, "action": "start_review"},
+    )
+    missing_reason = client.post(
+        "/portal/proposals/proposal-001/review",
+        data={"csrf_token": token, "action": "request_changes"},
+    )
+
+    assert missing_csrf.status_code == 403
+    assert started.status_code == 303
+    assert calls == [
+        {
+            "proposal_id": "proposal-001",
+            "to_status": ProposalStatus.IN_REVIEW,
+            "actor_id": "reviewer@example.test",
+            "reason": None,
+            "database_url": "postgresql+psycopg://unused",
+        }
+    ]
+    assert missing_reason.status_code == 422
+
+
+def test_non_reviewer_cannot_call_approval_action(
+    tmp_path: Path, monkeypatch: object
+) -> None:
+    monkeypatch.setattr(portal, "transition_proposal", lambda **_: None)
+    client = _authenticated_client(tmp_path, username="sales@example.test")
+    token = client.get("/auth/me").json()["csrf_token"]
+
+    response = client.post(
+        "/portal/proposals/proposal-001/review",
+        data={"csrf_token": token, "action": "approve"},
+    )
+
+    assert response.status_code == 403
 
 
 def test_artifact_path_outside_docstore_is_not_served(
@@ -163,7 +220,7 @@ def test_artifact_path_outside_docstore_is_not_served(
     assert client.get("/portal/proposals/proposal-001/artifacts/pdf").status_code == 404
 
 
-def _app(tmp_path: Path):
+def _app(tmp_path: Path, username: str = "reviewer@example.test"):
     session_secret = tmp_path / "auth_session_secret"
     session_secret.write_text("sanitized-session-signing-secret", encoding="utf-8")
     return create_app(
@@ -173,12 +230,14 @@ def _app(tmp_path: Path):
             auth_session_secret_file=session_secret,
             reviewer_allowlist=("reviewer@example.test",),
         ),
-        identity_provider=FakeIdentityProvider(),
+        identity_provider=FakeIdentityProvider(username),
     )
 
 
-def _authenticated_client(tmp_path: Path) -> TestClient:
-    client = TestClient(_app(tmp_path), follow_redirects=False)
+def _authenticated_client(
+    tmp_path: Path, username: str = "reviewer@example.test"
+) -> TestClient:
+    client = TestClient(_app(tmp_path, username), follow_redirects=False)
     client.get("/auth/login")
     callback = client.post(
         "/auth/callback", data={"code": "ok", "state": "expected-state"}
