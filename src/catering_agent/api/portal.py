@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 from urllib.parse import parse_qs
 from uuid import uuid4
 
@@ -22,6 +22,7 @@ from catering_agent.agent.pipeline import PipelineRequest
 from catering_agent.api.auth import (
     csrf_token,
     require_authenticated_identity,
+    require_reviewer,
     validate_csrf_token,
 )
 from catering_agent.catalog.resolution import (
@@ -30,16 +31,20 @@ from catering_agent.catalog.resolution import (
     load_active_catalog_snapshot,
 )
 from catering_agent.config import Settings
-from catering_agent.domain.models import Identifier, Proposal
+from catering_agent.domain.models import Identifier, Proposal, ProposalStatus
 from catering_agent.intake.extraction import ExtractionContext
 from catering_agent.integrations.identity import AuthenticatedIdentity
 from catering_agent.llm.providers.base import LLMConfigurationError
 from catering_agent.llm.providers.factory import create_brief_extraction_provider
 from catering_agent.proposal.persistence import (
+    ProposalAuditEvent,
     ProposalPersistenceError,
+    ProposalReviewError,
     ProposalSummary,
+    list_proposal_audit_events,
     list_proposal_summaries,
     load_proposal,
+    transition_proposal,
 )
 
 _TEMPLATES = Jinja2Templates(
@@ -67,6 +72,16 @@ class DraftSubmission(BaseModel):
     csrf_token: str | None = None
     brief_text: str
     context_key: Identifier
+
+
+class ReviewActionSubmission(BaseModel):
+    """One protected lifecycle action from the internal review page."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    csrf_token: str | None = None
+    action: Literal["start_review", "request_changes", "approve"]
+    reason: str | None = None
 
 
 def create_portal_router() -> APIRouter:
@@ -163,6 +178,57 @@ def create_portal_router() -> APIRouter:
             "proposal_review.html",
             identity=identity,
             proposal=proposal,
+            audit_events=_proposal_audit_events(
+                proposal.proposal_id, _database_url(request)
+            ),
+            is_reviewer=_settings(request).is_reviewer(identity.username),
+        )
+
+    @router.post("/proposals/{proposal_id}/review")
+    async def review_action(
+        proposal_id: str,
+        request: Request,
+        identity: Annotated[
+            AuthenticatedIdentity, Depends(require_authenticated_identity)
+        ],
+    ) -> RedirectResponse:
+        submission = _review_submission_from_request(request, await request.body())
+        validate_csrf_token(request, submission.csrf_token)
+        to_status = {
+            "start_review": ProposalStatus.IN_REVIEW,
+            "request_changes": ProposalStatus.CHANGES_REQUESTED,
+            "approve": ProposalStatus.APPROVED,
+        }[submission.action]
+        if to_status == ProposalStatus.CHANGES_REQUESTED and not (
+            submission.reason and submission.reason.strip()
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="a change request reason is required",
+            )
+        if to_status == ProposalStatus.APPROVED:
+            require_reviewer(request)
+        try:
+            transition_proposal(
+                proposal_id=proposal_id,
+                to_status=to_status,
+                actor_id=identity.username,
+                reason=submission.reason,
+                database_url=_database_url(request),
+            )
+        except ProposalReviewError as error:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="proposal review action was rejected",
+            ) from error
+        except ProposalPersistenceError as error:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="proposal review data is unavailable",
+            ) from error
+        return RedirectResponse(
+            url=f"/portal/proposals/{proposal_id}",
+            status_code=status.HTTP_303_SEE_OTHER,
         )
 
     @router.get("/proposals/{proposal_id}/artifacts/{artifact}")
@@ -268,11 +334,35 @@ def _context_for_key(
 
 
 def _submission_from_request(request: Request, body: bytes) -> DraftSubmission:
+    values = _form_values(request, body, "draft")
+    try:
+        return DraftSubmission.model_validate(values)
+    except ValidationError as error:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="draft form is invalid",
+        ) from error
+
+
+def _review_submission_from_request(
+    request: Request, body: bytes
+) -> ReviewActionSubmission:
+    values = _form_values(request, body, "review")
+    try:
+        return ReviewActionSubmission.model_validate(values)
+    except ValidationError as error:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="review form is invalid",
+        ) from error
+
+
+def _form_values(request: Request, body: bytes, form_name: str) -> dict[str, str]:
     content_type = request.headers.get("content-type", "").split(";", 1)[0]
     if content_type != "application/x-www-form-urlencoded":
         raise HTTPException(
             status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
-            detail="draft form encoding is invalid",
+            detail=f"{form_name} form encoding is invalid",
         )
     try:
         values = parse_qs(
@@ -281,22 +371,14 @@ def _submission_from_request(request: Request, body: bytes) -> DraftSubmission:
     except (UnicodeDecodeError, ValueError) as error:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="draft form is invalid",
+            detail=f"{form_name} form is invalid",
         ) from error
     if any(len(value) != 1 for value in values.values()):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="draft form is invalid",
+            detail=f"{form_name} form is invalid",
         )
-    try:
-        return DraftSubmission.model_validate(
-            {key: value[0] for key, value in values.items()}
-        )
-    except ValidationError as error:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="draft form is invalid",
-        ) from error
+    return {key: value[0] for key, value in values.items()}
 
 
 def _proposal_summaries(database_url: str) -> tuple[ProposalSummary, ...]:
@@ -306,6 +388,18 @@ def _proposal_summaries(database_url: str) -> tuple[ProposalSummary, ...]:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="proposal records are unavailable",
+        ) from error
+
+
+def _proposal_audit_events(
+    proposal_id: str, database_url: str
+) -> tuple[ProposalAuditEvent, ...]:
+    try:
+        return list_proposal_audit_events(proposal_id, database_url)
+    except ProposalPersistenceError as error:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="proposal audit history is unavailable",
         ) from error
 
 
