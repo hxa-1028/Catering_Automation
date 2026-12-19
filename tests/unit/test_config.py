@@ -66,3 +66,27 @@ def test_settings_build_database_url_from_file_secret(tmp_path: Path) -> None:
     assert settings.required_secrets_loaded() is True
     assert settings.is_reviewer("reviewer@example.test") is True
     assert settings.is_reviewer("missing@example.test") is False
+
+
+def test_local_ollama_does_not_require_an_llm_api_key(tmp_path: Path) -> None:
+    secret_directory = tmp_path / "secrets"
+    secret_directory.mkdir()
+    database_secret = secret_directory / "db_password"
+    entra_secret = secret_directory / "entra_client_secret"
+    session_secret = secret_directory / "auth_session_secret"
+    database_secret.write_text("sanitized-test-password", encoding="utf-8")
+    entra_secret.write_text("sanitized-entra-secret", encoding="utf-8")
+    session_secret.write_text("sanitized-session-secret-at-least-thirty-two-characters")
+    settings = Settings(
+        _env_file=None,
+        llm_provider="ollama",
+        db_password_secret_file=database_secret,
+        llm_api_key_secret_file=secret_directory / "missing_llm_api_key",
+        entra_client_secret_file=entra_secret,
+        auth_session_secret_file=session_secret,
+        entra_tenant_id="00000000-0000-0000-0000-000000000001",
+        entra_client_id="00000000-0000-0000-0000-000000000002",
+        reviewer_allowlist="reviewer@example.test",
+    )
+
+    assert settings.required_secrets_loaded() is True

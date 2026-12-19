@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import date
 from typing import Literal
 
@@ -11,6 +12,7 @@ from catering_agent.agent.menu_selection import (
     InvalidMenuSelectionError,
     MenuSelectionError,
     MenuSelectionResult,
+    select_explicit_menu,
     select_menu,
 )
 from catering_agent.catalog.resolution import (
@@ -19,7 +21,7 @@ from catering_agent.catalog.resolution import (
     CatalogSnapshot,
     resolve_catalog,
 )
-from catering_agent.domain.models import EventBrief, NeedInput
+from catering_agent.domain.models import EventBrief, FieldEvidence, NeedInput
 from catering_agent.intake.clarification import assess_event_brief
 from catering_agent.intake.extraction import (
     BriefExtractionError,
@@ -63,13 +65,24 @@ def run_pipeline(
     """Run one extraction, clarification, and deterministic catalog lookup."""
 
     try:
-        extraction = extract_event_brief(provider, request.brief_text, request.context)
+        extraction = extract_event_brief(
+            provider,
+            request.brief_text,
+            _context_with_catalog_values(snapshot, request.context),
+        )
     except (BriefExtractionError, LLMProviderError):
         return PipelineResult(
             status="NEEDS_CLARIFICATION",
             brief=_context_brief(request.context),
             needs_input=(NeedInput(field="event_brief", reason="extraction_failed"),),
         )
+
+    extraction = _fill_exact_catalog_matches(
+        extraction,
+        request.brief_text,
+        snapshot,
+        request.context,
+    )
 
     assessment = assess_event_brief(
         extraction.brief,
@@ -123,10 +136,13 @@ def run_pipeline(
     resolved_brief = assessment.brief.model_copy(
         update={"venue_id": catalog_resolution.venue.venue_id}
     )
+    explicit_menu_selection = select_explicit_menu(
+        request.brief_text, catalog_resolution
+    )
     if (
         not resolved_brief.menu_preferences
         or not resolved_brief.menu_preferences.strip()
-    ):
+    ) and explicit_menu_selection is None:
         return PipelineResult(
             status="SOURCES_RESOLVED",
             brief=resolved_brief,
@@ -134,24 +150,26 @@ def run_pipeline(
             catalog_resolution=catalog_resolution,
         )
 
-    try:
-        menu_selection = select_menu(provider, resolved_brief, catalog_resolution)
-    except InvalidMenuSelectionError:
-        return PipelineResult(
-            status="NEEDS_CLARIFICATION",
-            brief=resolved_brief,
-            extraction=extraction,
-            catalog_resolution=catalog_resolution,
-            needs_input=(NeedInput(field="menu", reason="invalid_selection"),),
-        )
-    except (MenuSelectionError, LLMProviderError):
-        return PipelineResult(
-            status="NEEDS_CLARIFICATION",
-            brief=resolved_brief,
-            extraction=extraction,
-            catalog_resolution=catalog_resolution,
-            needs_input=(NeedInput(field="menu", reason="selection_failed"),),
-        )
+    menu_selection = explicit_menu_selection
+    if menu_selection is None:
+        try:
+            menu_selection = select_menu(provider, resolved_brief, catalog_resolution)
+        except InvalidMenuSelectionError:
+            return PipelineResult(
+                status="NEEDS_CLARIFICATION",
+                brief=resolved_brief,
+                extraction=extraction,
+                catalog_resolution=catalog_resolution,
+                needs_input=(NeedInput(field="menu", reason="invalid_selection"),),
+            )
+        except (MenuSelectionError, LLMProviderError):
+            return PipelineResult(
+                status="NEEDS_CLARIFICATION",
+                brief=resolved_brief,
+                extraction=extraction,
+                catalog_resolution=catalog_resolution,
+                needs_input=(NeedInput(field="menu", reason="selection_failed"),),
+            )
 
     if catalog_resolution.regional_specification is None:
         return PipelineResult(
@@ -200,3 +218,114 @@ def _context_brief(context: ExtractionContext) -> EventBrief:
         region_spec_version=context.region_spec_version,
         preferred_language=context.preferred_language,
     )
+
+
+def _context_with_catalog_values(
+    snapshot: CatalogSnapshot, context: ExtractionContext
+) -> ExtractionContext:
+    regional_menus = tuple(
+        menu
+        for menu in snapshot.menus
+        if (
+            menu.region_spec_id == context.region_spec_id
+            and menu.region_spec_version == context.region_spec_version
+        )
+    )
+    return context.model_copy(
+        update={
+            "allowed_event_types": tuple(
+                sorted(
+                    {
+                        event_type
+                        for menu in regional_menus
+                        for event_type in menu.event_types
+                    }
+                )
+            ),
+            "allowed_service_styles": tuple(
+                sorted(
+                    {
+                        service_style
+                        for menu in regional_menus
+                        for service_style in menu.service_styles
+                    }
+                )
+            ),
+        }
+    )
+
+
+def _fill_exact_catalog_matches(
+    extraction: BriefExtractionResult,
+    brief_text: str,
+    snapshot: CatalogSnapshot,
+    context: ExtractionContext,
+) -> BriefExtractionResult:
+    """Recover omitted catalog labels only when the salesperson wrote one exactly."""
+
+    regional_venues = tuple(
+        venue
+        for venue in snapshot.venues
+        if (
+            venue.region_spec_id == context.region_spec_id
+            and venue.region_spec_version == context.region_spec_version
+        )
+    )
+    venue_matches = {
+        venue.venue_id: span
+        for venue in regional_venues
+        for name in (venue.display_name, *venue.aliases)
+        if (span := _exact_phrase_span(brief_text, name)) is not None
+    }
+    venue_query = extraction.venue_query
+    if len(venue_matches) == 1:
+        # Use the exact source label from the brief when the model adds
+        # surrounding words or otherwise normalizes the venue query.
+        venue_query = next(iter(venue_matches.values()))
+
+    context_with_catalog_values = _context_with_catalog_values(snapshot, context)
+    brief = extraction.brief
+    evidence = dict(brief.field_evidence)
+    update: dict[str, object] = {}
+    if brief.event_type is None:
+        event_type = _unique_catalog_label(
+            brief_text, context_with_catalog_values.allowed_event_types
+        )
+        if event_type is not None:
+            event_type_span = _exact_phrase_span(brief_text, event_type)
+            assert event_type_span is not None
+            update["event_type"] = event_type
+            evidence["event_type"] = FieldEvidence(
+                evidence_span=event_type_span, confidence=1
+            )
+    if not brief.service_styles:
+        service_style = _unique_catalog_label(
+            brief_text, context_with_catalog_values.allowed_service_styles
+        )
+        if service_style is not None:
+            service_style_span = _exact_phrase_span(brief_text, service_style)
+            assert service_style_span is not None
+            update["service_styles"] = (service_style,)
+            evidence["service_styles"] = FieldEvidence(
+                evidence_span=service_style_span, confidence=1
+            )
+    if update:
+        update["field_evidence"] = evidence
+        brief = brief.model_copy(update=update)
+    return extraction.model_copy(update={"brief": brief, "venue_query": venue_query})
+
+
+def _unique_catalog_label(brief_text: str, labels: tuple[str, ...]) -> str | None:
+    matches = tuple(
+        label for label in labels if _exact_phrase_span(brief_text, label) is not None
+    )
+    return matches[0] if len(matches) == 1 else None
+
+
+def _exact_phrase_span(brief_text: str, phrase: str) -> str | None:
+    words = phrase.split()
+    if not words:
+        return None
+    pattern = r"(?<!\w)" + r"\s+".join(map(re.escape, words)) + r"(?!\w)"
+    match = re.search(pattern, brief_text, flags=re.IGNORECASE)
+    return match.group(0) if match is not None else None

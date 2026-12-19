@@ -49,6 +49,12 @@ internal state only: it does not export, share, or send an artifact. A change
 request does not alter a rendered price, quantity, inclusion, or total; it
 requires a new source-backed draft because approved regional re-pricing and
 re-rendering rules are not yet implemented.
+Phase 17 adds an optional local Ollama runtime for cost-free local-model
+testing. It uses the same constrained schema extraction and eligible-menu
+selection boundaries as hosted providers, has no published Ollama port, and
+does not read an API key when `LLM_PROVIDER=ollama`. The initial local test
+model is `llama3.2:3b`; it must be downloaded explicitly and evaluated before
+any real-client use.
 A live extraction call requires an administrator-configured provider and pinned
 model ID; tests never call an LLM. The product does not yet contain customer
 enquiry routes, applied reviewer overrides, proposal export, or installer
@@ -108,6 +114,11 @@ and Gotenberg have no host ports.
    ```powershell
    docker compose --env-file docker/.env -f docker/docker-compose.yml up -d --build
    ```
+
+   To test the local Llama provider instead, set `LLM_PROVIDER=ollama` and
+   `LLM_MODEL=llama3.2:3b` in `docker/.env`, then start the optional service
+   using `--profile local-llm`. Follow the administrator guide to download the
+   model into its persistent local Docker volume.
 
 The `migrate` service must complete successfully before the app and worker can
 start. Activate the bundled synthetic test catalog only for local verification:

@@ -18,8 +18,9 @@ proposal before it is sent.
 1. Open the portal and sign in. After successful sign-in, the **Draft
    proposal** page opens.
 2. Select the approved regional context shown for the event.
-3. Enter the event details in **Event brief**, including the venue, date,
-   guest count, event type, service style, and menu preferences where known.
+3. Enter the event details in **Event brief**, including the venue, a date that
+   is today or in the future, guest count, event type, service style, and menu
+   preferences where known.
 4. Select **Create internal draft**.
 5. If the page displays **Draft needs input**, provide the requested
    information and submit a revised brief. The system does not invent missing
@@ -27,6 +28,10 @@ proposal before it is sent.
 6. If a draft is created, review it before relying on it. The portal displays
    the original brief, extracted values, regional context, line items, total,
    warnings, and approved-source references.
+
+If the portal says that the event date is in the past, enter today's date or a
+future date in `YYYY-MM-DD` format. A past event cannot become a proposal
+draft.
 
 ## Read a draft safely
 

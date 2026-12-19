@@ -7,6 +7,7 @@ from catering_agent.llm.providers.base import (
     LLMProviderError,
 )
 from catering_agent.llm.providers.factory import create_brief_extraction_provider
+from catering_agent.llm.providers.ollama import OllamaBriefExtractionProvider
 from catering_agent.llm.providers.openai import OpenAIBriefExtractionProvider
 
 __all__ = [
@@ -14,6 +15,7 @@ __all__ = [
     "BriefExtractionProvider",
     "LLMConfigurationError",
     "LLMProviderError",
+    "OllamaBriefExtractionProvider",
     "OpenAIBriefExtractionProvider",
     "create_brief_extraction_provider",
 ]

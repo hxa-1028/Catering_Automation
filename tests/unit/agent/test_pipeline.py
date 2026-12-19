@@ -56,13 +56,19 @@ def test_resolves_catalog_after_one_evidence_backed_extraction() -> None:
     ]
     assert len(provider.requests) == 1
     assert provider.selection_requests == []
+    assert "event_type IDs: corporate, wedding" in str(
+        provider.requests[0]["system_prompt"]
+    )
+    assert "service_style IDs: buffet, reception, seated, station" in str(
+        provider.requests[0]["system_prompt"]
+    )
 
 
 def test_selects_only_an_eligible_menu_and_returns_catalog_citations() -> None:
     response = _complete_response()
-    response["menu_preferences"] = "Sample Lunch"
+    response["menu_preferences"] = "light lunch"
     response["field_evidence"] = _evidence(
-        menu_preferences={"evidence_span": "Sample Lunch", "confidence": 0.9}
+        menu_preferences={"evidence_span": "light lunch", "confidence": 0.9}
     )
     provider = FakeBriefProvider(
         response,
@@ -72,7 +78,7 @@ def test_selects_only_an_eligible_menu_and_returns_catalog_citations() -> None:
     result = run_pipeline(
         provider,
         _snapshot(),
-        _request(brief_text=f"{BRIEF_TEXT} Prefers Sample Lunch."),
+        _request(brief_text=f"{BRIEF_TEXT} Prefers a light lunch."),
     )
 
     assert result.status == "PRICED"
@@ -90,9 +96,9 @@ def test_selects_only_an_eligible_menu_and_returns_catalog_citations() -> None:
 
 def test_ineligible_menu_selection_stops_for_clarification() -> None:
     response = _complete_response()
-    response["menu_preferences"] = "Sample Lunch"
+    response["menu_preferences"] = "light lunch"
     response["field_evidence"] = _evidence(
-        menu_preferences={"evidence_span": "Sample Lunch", "confidence": 0.9}
+        menu_preferences={"evidence_span": "light lunch", "confidence": 0.9}
     )
 
     result = run_pipeline(
@@ -101,7 +107,7 @@ def test_ineligible_menu_selection_stops_for_clarification() -> None:
             selection_response={"selected_menu_id": "not-an-eligible-menu"},
         ),
         _snapshot(),
-        _request(brief_text=f"{BRIEF_TEXT} Prefers Sample Lunch."),
+        _request(brief_text=f"{BRIEF_TEXT} Prefers a light lunch."),
     )
 
     assert result.status == "NEEDS_CLARIFICATION"
@@ -113,9 +119,9 @@ def test_ineligible_menu_selection_stops_for_clarification() -> None:
 
 def test_menu_selection_provider_failure_stops_without_a_guess() -> None:
     response = _complete_response()
-    response["menu_preferences"] = "Sample Lunch"
+    response["menu_preferences"] = "light lunch"
     response["field_evidence"] = _evidence(
-        menu_preferences={"evidence_span": "Sample Lunch", "confidence": 0.9}
+        menu_preferences={"evidence_span": "light lunch", "confidence": 0.9}
     )
 
     result = run_pipeline(
@@ -124,7 +130,7 @@ def test_menu_selection_provider_failure_stops_without_a_guess() -> None:
             selection_error=LLMProviderError("sanitized provider failure"),
         ),
         _snapshot(),
-        _request(brief_text=f"{BRIEF_TEXT} Prefers Sample Lunch."),
+        _request(brief_text=f"{BRIEF_TEXT} Prefers a light lunch."),
     )
 
     assert result.status == "NEEDS_CLARIFICATION"
@@ -132,6 +138,70 @@ def test_menu_selection_provider_failure_stops_without_a_guess() -> None:
     assert [item.model_dump() for item in result.needs_input] == [
         {"field": "menu", "reason": "selection_failed"}
     ]
+
+
+def test_explicit_eligible_menu_bypasses_the_menu_selection_provider() -> None:
+    response = _complete_response()
+    response.update(
+        {
+            "event_location": "Sample City",
+            "venue_query": "Studio Loft",
+            "event_type": "corporate",
+            "service_styles": ["station"],
+            "menu_preferences": None,
+            "field_evidence": _evidence(
+                venue_query={"evidence_span": "Studio Loft", "confidence": 0.9},
+                service_styles={"evidence_span": "station service", "confidence": 0.9},
+                menu_preferences=None,
+            ),
+        }
+    )
+    provider = FakeBriefProvider(
+        response,
+        selection_error=LLMProviderError("selection must not be called"),
+    )
+
+    result = run_pipeline(
+        provider,
+        _snapshot(),
+        _request(
+            brief_text=(
+                "Synthetic Client is planning a corporate station service for 50 "
+                "guests at Studio Loft in Sample City on 2026-06-01 and prefers "
+                "Sample Station."
+            )
+        ),
+    )
+
+    assert result.status == "PRICED"
+    assert result.menu_selection is not None
+    assert result.menu_selection.selected_menu.menu_id == "sample-station"
+    assert result.menu_selection.prompt_version == "deterministic_exact_menu.v1"
+    assert provider.selection_requests == []
+    assert result.pricing is not None
+    assert result.pricing.total.amount == 2250
+
+
+def test_exact_catalog_venue_replaces_a_model_normalized_query() -> None:
+    response = _complete_response()
+    response["venue_query"] = "Studio Loft in Sample City"
+    response["field_evidence"] = _evidence(
+        venue_query={
+            "evidence_span": "Studio Loft in Sample City",
+            "confidence": 0.9,
+        }
+    )
+    result = run_pipeline(
+        FakeBriefProvider(response),
+        _snapshot(),
+        _request(brief_text=BRIEF_TEXT.replace("Sample Harbor Hall", "Studio Loft")),
+    )
+
+    assert result.status == "SOURCES_RESOLVED"
+    assert result.brief.venue_id == "sample-studio-loft"
+    assert result.catalog_resolution is not None
+    assert result.catalog_resolution.venue is not None
+    assert result.catalog_resolution.venue.venue_id == "sample-studio-loft"
 
 
 def test_missing_intake_value_stops_before_catalog_resolution() -> None:
@@ -148,12 +218,43 @@ def test_missing_intake_value_stops_before_catalog_resolution() -> None:
     ]
 
 
-def test_missing_venue_phrase_stops_before_catalog_resolution() -> None:
+def test_exact_catalog_venue_fills_an_omitted_model_venue() -> None:
     response = _complete_response()
     response["venue_query"] = None
     response["field_evidence"] = _evidence(venue_query=None)
 
     result = run_pipeline(FakeBriefProvider(response), _snapshot(), _request())
+
+    assert result.status == "SOURCES_RESOLVED"
+    assert result.brief.venue_id == "sample-harbor-hall"
+
+
+def test_exact_catalog_labels_fill_omitted_model_values() -> None:
+    response = _complete_response()
+    response["event_type"] = None
+    response["service_styles"] = None
+    response["field_evidence"] = _evidence(
+        event_type=None,
+        service_styles=None,
+    )
+
+    result = run_pipeline(FakeBriefProvider(response), _snapshot(), _request())
+
+    assert result.status == "SOURCES_RESOLVED"
+    assert result.brief.event_type == "corporate"
+    assert result.brief.service_styles == ("buffet",)
+
+
+def test_unlisted_venue_stays_missing_without_fuzzy_matching() -> None:
+    response = _complete_response()
+    response["venue_query"] = None
+    response["field_evidence"] = _evidence(venue_query=None)
+
+    result = run_pipeline(
+        FakeBriefProvider(response),
+        _snapshot(),
+        _request(brief_text=BRIEF_TEXT.replace("Sample Harbor Hall", "Unlisted Hall")),
+    )
 
     assert result.status == "NEEDS_CLARIFICATION"
     assert result.catalog_resolution is None
@@ -189,6 +290,26 @@ def test_invalid_extraction_falls_back_to_clarification() -> None:
     assert result.extraction is None
     assert [item.model_dump() for item in result.needs_input] == [
         {"field": "event_brief", "reason": "extraction_failed"}
+    ]
+
+
+def test_unapproved_service_style_is_discarded_before_catalog_resolution() -> None:
+    response = _complete_response()
+    response["service_styles"] = ["unapproved-style"]
+    response["field_evidence"] = _evidence(
+        service_styles={"evidence_span": "unapproved-style", "confidence": 0.9}
+    )
+
+    result = run_pipeline(
+        FakeBriefProvider(response),
+        _snapshot(),
+        _request(brief_text=BRIEF_TEXT.replace("corporate buffet", "corporate event")),
+    )
+
+    assert result.status == "NEEDS_CLARIFICATION"
+    assert result.catalog_resolution is None
+    assert [item.model_dump() for item in result.needs_input] == [
+        {"field": "service_styles", "reason": "missing"}
     ]
 
 

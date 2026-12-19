@@ -8,7 +8,13 @@
     {% if result.needs_input %}
       <ul>
         {% for item in result.needs_input %}
-          <li><strong>{{ item.field }}</strong>: {{ item.reason }}</li>
+          {% if item.field == "event_date" and item.reason == "in_past" %}
+            <li><strong>Event date</strong>: This date is in the past. Enter today's date or a future date in YYYY-MM-DD format.</li>
+          {% elif item.field == "venue" and item.reason == "not_in_regional_catalog" %}
+            <li><strong>Venue</strong>: This venue is not in the selected regional catalog. Check the venue name and regional context, or ask an administrator to update the approved catalog.</li>
+          {% else %}
+            <li><strong>{{ item.field }}</strong>: {{ item.reason }}</li>
+          {% endif %}
         {% endfor %}
       </ul>
     {% else %}
