@@ -13,6 +13,7 @@ from catering_agent.constants import (
     OLLAMA_REQUEST_TIMEOUT_S,
 )
 from catering_agent.llm.providers.base import LLMProviderError
+from catering_agent.llm.providers.telemetry import llm_call
 
 _OLLAMA_CHAT_URL = "http://ollama:11434/api/chat"
 
@@ -90,9 +91,21 @@ class OllamaBriefExtractionProvider:
             headers={"Content-Type": "application/json"},
             method="POST",
         )
+        with llm_call(self.provider_name, self.model_id, request_name) as call:
+            response_payload = self._post(request, request_name)
+            if isinstance(response_payload, Mapping):
+                call.update(
+                    input_tokens=_int_or_none(
+                        response_payload.get("prompt_eval_count")
+                    ),
+                    output_tokens=_int_or_none(response_payload.get("eval_count")),
+                )
+            return _parsed_content(response_payload, request_name)
+
+    def _post(self, request: Request, request_name: str) -> object:
         try:
             with self._opener(request, timeout=OLLAMA_REQUEST_TIMEOUT_S) as response:
-                response_payload = json.loads(response.read().decode("utf-8"))
+                return json.loads(response.read().decode("utf-8"))
         except (
             HTTPError,
             OSError,
@@ -104,25 +117,33 @@ class OllamaBriefExtractionProvider:
                 f"Ollama did not return a complete structured {request_name}"
             ) from error
 
-        if not isinstance(response_payload, Mapping):
-            raise LLMProviderError(f"Ollama {request_name} response must be an object")
-        message = response_payload.get("message")
-        if not isinstance(message, Mapping):
-            raise LLMProviderError(f"Ollama {request_name} response has no message")
-        content = message.get("content")
-        if not isinstance(content, str):
-            raise LLMProviderError(
-                f"Ollama {request_name} response has no JSON content"
-            )
-        try:
-            parsed = json.loads(content)
-        except json.JSONDecodeError as error:
-            raise LLMProviderError(
-                f"Ollama did not return valid structured {request_name} JSON"
-            ) from error
-        if not isinstance(parsed, Mapping):
-            raise LLMProviderError(f"Ollama {request_name} output must be an object")
-        return parsed
+
+def _int_or_none(value: object) -> int | None:
+    return value if isinstance(value, int) else None
+
+
+def _parsed_content(
+    response_payload: object, request_name: str
+) -> Mapping[str, object]:
+    """Return the schema-constrained JSON object from an Ollama chat response."""
+
+    if not isinstance(response_payload, Mapping):
+        raise LLMProviderError(f"Ollama {request_name} response must be an object")
+    message = response_payload.get("message")
+    if not isinstance(message, Mapping):
+        raise LLMProviderError(f"Ollama {request_name} response has no message")
+    content = message.get("content")
+    if not isinstance(content, str):
+        raise LLMProviderError(f"Ollama {request_name} response has no JSON content")
+    try:
+        parsed = json.loads(content)
+    except json.JSONDecodeError as error:
+        raise LLMProviderError(
+            f"Ollama did not return valid structured {request_name} JSON"
+        ) from error
+    if not isinstance(parsed, Mapping):
+        raise LLMProviderError(f"Ollama {request_name} output must be an object")
+    return parsed
 
 
 def _schema_constrained_prompt(

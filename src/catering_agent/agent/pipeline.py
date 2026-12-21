@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import re
-from datetime import date
+from datetime import UTC, date, datetime
 from typing import Literal
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BaseModel, ConfigDict
 
@@ -57,6 +58,32 @@ class PipelineResult(BaseModel):
     needs_input: tuple[NeedInput, ...] = ()
 
 
+def _regional_today(
+    snapshot: CatalogSnapshot,
+    context: ExtractionContext,
+    now: datetime | None = None,
+) -> date | None:
+    """Today's date in the selected regional specification's IANA timezone.
+
+    The host machine's timezone is never used: near midnight it can disagree
+    with the event's region about which day it is. No match means no date.
+    """
+
+    matches = [
+        spec
+        for spec in snapshot.regional_specifications
+        if spec.region_spec_id == context.region_spec_id
+        and spec.version == context.region_spec_version
+    ]
+    if len(matches) != 1:
+        return None
+    try:
+        zone = ZoneInfo(matches[0].timezone)
+    except (ZoneInfoNotFoundError, ValueError):
+        return None
+    return (now or datetime.now(UTC)).astimezone(zone).date()
+
+
 def run_pipeline(
     provider: BriefExtractionProvider,
     snapshot: CatalogSnapshot,
@@ -84,9 +111,21 @@ def run_pipeline(
         request.context,
     )
 
+    reference_date = request.reference_date or _regional_today(
+        snapshot, request.context
+    )
+    if reference_date is None:
+        return PipelineResult(
+            status="NEEDS_CLARIFICATION",
+            brief=extraction.brief,
+            extraction=extraction,
+            needs_input=(
+                NeedInput(field="regional_specification", reason="timezone_unresolved"),
+            ),
+        )
     assessment = assess_event_brief(
         extraction.brief,
-        reference_date=request.reference_date,
+        reference_date=reference_date,
         require_venue_id=False,
     )
     if assessment.status == "NEEDS_CLARIFICATION":

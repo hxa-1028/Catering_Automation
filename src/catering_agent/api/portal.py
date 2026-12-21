@@ -12,12 +12,16 @@ from uuid import uuid4
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import FileResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
-from pydantic import BaseModel, ConfigDict, ValidationError
-from sqlalchemy import create_engine
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
-from catering_agent.agent.draft_generation import DraftGenerationError, generate_draft
+from catering_agent.agent.draft_generation import (
+    DraftGenerationError,
+    DraftGenerationResult,
+    generate_draft,
+)
 from catering_agent.agent.pipeline import PipelineRequest
 from catering_agent.api.auth import (
     csrf_token,
@@ -31,7 +35,8 @@ from catering_agent.catalog.resolution import (
     load_active_catalog_snapshot,
 )
 from catering_agent.config import Settings
-from catering_agent.domain.models import Identifier, Proposal, ProposalStatus
+from catering_agent.db.engine import get_engine
+from catering_agent.domain.models import Proposal, ProposalStatus
 from catering_agent.intake.extraction import ExtractionContext
 from catering_agent.integrations.identity import AuthenticatedIdentity
 from catering_agent.llm.providers.base import LLMConfigurationError
@@ -50,9 +55,8 @@ from catering_agent.proposal.persistence import (
 _TEMPLATES = Jinja2Templates(
     directory=str(Path(__file__).parents[1] / "ui" / "templates")
 )
-_TEMPLATE_DIRECTORY = Path("/app/data/samples/templates")
-_DOCSTORE_DIRECTORY = Path("/data/docstore")
 _SAFE_PROPOSAL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
+_CONTEXT_KEY_SEPARATOR = "|"
 
 
 @dataclass(frozen=True)
@@ -63,6 +67,14 @@ class RegionalContextOption:
     region_spec_version: str
     preferred_language: str
 
+    @property
+    def key(self) -> str:
+        """The form value: the context's own IDs, never its list position."""
+
+        return _CONTEXT_KEY_SEPARATOR.join(
+            (self.region_spec_id, self.region_spec_version, self.preferred_language)
+        )
+
 
 class DraftSubmission(BaseModel):
     """The form data accepted by the protected draft-request endpoint."""
@@ -71,7 +83,7 @@ class DraftSubmission(BaseModel):
 
     csrf_token: str | None = None
     brief_text: str
-    context_key: Identifier
+    context_key: Annotated[str, Field(min_length=1, max_length=400)]
 
 
 class ReviewActionSubmission(BaseModel):
@@ -120,37 +132,15 @@ def create_portal_router() -> APIRouter:
                 detail="event brief is required",
             )
 
-        database_url = _database_url(request)
-        snapshot = _active_snapshot(database_url)
-        context = _context_for_key(_regional_contexts(snapshot), submission.context_key)
-        try:
-            result = generate_draft(
-                create_brief_extraction_provider(_settings(request)),
-                snapshot,
-                PipelineRequest(
-                    brief_text=submission.brief_text,
-                    context=ExtractionContext(
-                        region_spec_id=context.region_spec_id,
-                        region_spec_version=context.region_spec_version,
-                        preferred_language=context.preferred_language,
-                    ),
-                ),
-                f"proposal-{uuid4().hex}",
-                database_url,
-                _TEMPLATE_DIRECTORY,
-                _DOCSTORE_DIRECTORY,
-                _settings(request).gotenberg_url,
-            )
-        except LLMConfigurationError as error:
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="draft generation is not configured",
-            ) from error
-        except DraftGenerationError as error:
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="draft generation could not be completed",
-            ) from error
+        # Draft generation calls the LLM and the document converter, which can
+        # take minutes. Run it in a worker thread so one slow draft cannot block
+        # every other request (including health checks) on the event loop.
+        result = await run_in_threadpool(
+            _generate_draft_for_submission,
+            _settings(request),
+            _database_url(request),
+            submission,
+        )
 
         if result.proposal is not None:
             return RedirectResponse(
@@ -209,7 +199,8 @@ def create_portal_router() -> APIRouter:
         if to_status == ProposalStatus.APPROVED:
             require_reviewer(request)
         try:
-            transition_proposal(
+            await run_in_threadpool(
+                transition_proposal,
                 proposal_id=proposal_id,
                 to_status=to_status,
                 actor_id=identity.username,
@@ -250,7 +241,12 @@ def create_portal_router() -> APIRouter:
             media_type = "application/pdf"
         else:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
-        path = _safe_artifact_path(proposal.proposal_id, artifact, recorded_path)
+        path = _safe_artifact_path(
+            _settings(request).docstore_directory,
+            proposal.proposal_id,
+            artifact,
+            recorded_path,
+        )
         return FileResponse(
             path,
             media_type=media_type,
@@ -259,6 +255,43 @@ def create_portal_router() -> APIRouter:
         )
 
     return router
+
+
+def _generate_draft_for_submission(
+    settings: Settings, database_url: str, submission: DraftSubmission
+) -> DraftGenerationResult:
+    """Run the blocking draft workflow; called from a worker thread."""
+
+    snapshot = _active_snapshot(database_url)
+    context = _context_for_key(_regional_contexts(snapshot), submission.context_key)
+    try:
+        return generate_draft(
+            create_brief_extraction_provider(settings),
+            snapshot,
+            PipelineRequest(
+                brief_text=submission.brief_text,
+                context=ExtractionContext(
+                    region_spec_id=context.region_spec_id,
+                    region_spec_version=context.region_spec_version,
+                    preferred_language=context.preferred_language,
+                ),
+            ),
+            f"proposal-{uuid4().hex}",
+            database_url,
+            settings.template_directory,
+            settings.docstore_directory,
+            settings.gotenberg_url,
+        )
+    except LLMConfigurationError as error:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="draft generation is not configured",
+        ) from error
+    except DraftGenerationError as error:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="draft generation could not be completed",
+        ) from error
 
 
 def _render(request: Request, template_name: str, **context: object) -> Response:
@@ -290,7 +323,7 @@ def _database_url(request: Request) -> str:
 
 
 def _active_snapshot(database_url: str) -> CatalogSnapshot:
-    engine = create_engine(database_url, pool_pre_ping=True)
+    engine = get_engine(database_url)
     try:
         with Session(engine) as session:
             return load_active_catalog_snapshot(session)
@@ -299,8 +332,6 @@ def _active_snapshot(database_url: str) -> CatalogSnapshot:
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="approved catalog is unavailable",
         ) from error
-    finally:
-        engine.dispose()
 
 
 def _regional_contexts(snapshot: CatalogSnapshot) -> tuple[RegionalContextOption, ...]:
@@ -321,16 +352,20 @@ def _regional_contexts(snapshot: CatalogSnapshot) -> tuple[RegionalContextOption
 def _context_for_key(
     contexts: tuple[RegionalContextOption, ...], context_key: str
 ) -> RegionalContextOption:
-    try:
-        index = int(context_key)
-        if index < 0:
-            raise ValueError("regional context index cannot be negative")
-        return contexts[index]
-    except (IndexError, ValueError) as error:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="approved regional context is invalid",
-        ) from error
+    """Match the submitted IDs exactly against the currently approved contexts.
+
+    If the active catalog changed after the form was loaded and the submitted
+    context no longer exists, the request is rejected rather than silently
+    mapped to a different region.
+    """
+
+    for context in contexts:
+        if context.key == context_key:
+            return context
+    raise HTTPException(
+        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        detail="approved regional context is invalid",
+    )
 
 
 def _submission_from_request(request: Request, body: bytes) -> DraftSubmission:
@@ -417,12 +452,15 @@ def _proposal_or_not_found(proposal_id: str, database_url: str) -> Proposal:
 
 
 def _safe_artifact_path(
-    proposal_id: str, artifact: str, recorded_path: str | None
+    docstore_directory: Path,
+    proposal_id: str,
+    artifact: str,
+    recorded_path: str | None,
 ) -> Path:
     if _SAFE_PROPOSAL_ID.fullmatch(proposal_id) is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
     expected_path = (
-        _DOCSTORE_DIRECTORY / proposal_id / f"proposal.{artifact}"
+        docstore_directory / proposal_id / f"proposal.{artifact}"
     ).resolve()
     if recorded_path is None or Path(recorded_path).resolve() != expected_path:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)

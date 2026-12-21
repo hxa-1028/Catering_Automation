@@ -11,13 +11,15 @@ from hashlib import sha256
 from pathlib import Path
 
 from catering_agent.agent.pipeline import PipelineRequest, PipelineResult, run_pipeline
-from catering_agent.catalog.ingestion import parse_catalog_manifest
+from catering_agent.catalog.ingestion import parse_catalog_manifest, record_key
 from catering_agent.catalog.resolution import CatalogSnapshot
 from catering_agent.intake.extraction import ExtractionContext
 from catering_agent.integrations.local_source import SourceDocument
+from catering_agent.logging import configure_logging
 
 ROOT = Path(__file__).parents[1]
 GOLDEN_ROOT = ROOT / "evals" / "golden"
+FIXTURE_ROOT = ROOT / "evals" / "fixtures"
 SAMPLE_CATALOG = ROOT / "data" / "samples" / "catalog.json"
 
 
@@ -44,12 +46,12 @@ class RecordedBriefProvider:
 def run_golden_suite(case_root: Path = GOLDEN_ROOT) -> tuple[str, ...]:
     """Run every sanitized golden case against the prototype catalog."""
 
-    snapshot = _sample_snapshot()
+    sample = _snapshot(SAMPLE_CATALOG)
     failures: list[str] = []
     passed: list[str] = []
     for case_path in sorted(path for path in case_root.iterdir() if path.is_dir()):
         try:
-            _run_case(case_path, snapshot)
+            _run_case(case_path, sample)
         except EvaluationFailure as error:
             failures.append(f"{case_path.name}: {error}")
         else:
@@ -66,6 +68,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--suite", choices=("golden",), required=True)
     parser.add_argument("--mode", choices=("structured",), default="structured")
     parser.parse_args(argv)
+    # Keep stdout to the eval verdict; pipeline info logs are not part of it.
+    configure_logging("WARNING")
     try:
         passed = run_golden_suite()
     except EvaluationFailure as error:
@@ -75,9 +79,13 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
-def _run_case(case_path: Path, snapshot: CatalogSnapshot) -> None:
+def _run_case(case_path: Path, sample: CatalogSnapshot) -> None:
     context_payload = _load_json(case_path / "context.json")
     reference_date = date.fromisoformat(str(context_payload.pop("reference_date")))
+    # A case may name a deliberately defective fixture catalog (for example one
+    # with a missing price) to prove the pipeline asks instead of guessing.
+    fixture = context_payload.pop("catalog_fixture", None)
+    snapshot = sample if fixture is None else _snapshot(FIXTURE_ROOT / str(fixture))
     request = PipelineRequest(
         brief_text=(case_path / "brief.txt").read_text(encoding="utf-8"),
         context=ExtractionContext.model_validate(context_payload),
@@ -94,18 +102,36 @@ def _run_case(case_path: Path, snapshot: CatalogSnapshot) -> None:
         request,
     )
     expected = _load_json(case_path / "expected.json")
-    actual = _result_projection(result)
+    actual = _result_projection(result, _source_keys(snapshot))
     if actual != expected:
         raise EvaluationFailure(f"expected {expected}, got {actual}")
     _assert_source_backed(result)
 
 
-def _result_projection(result: PipelineResult) -> dict[str, object]:
+def _result_projection(
+    result: PipelineResult, source_keys: Mapping[str, str]
+) -> dict[str, object]:
+    """Project a result onto stable values.
+
+    Sources are compared by record key (for example
+    ``price_list_items/sample-us-west/1/sample-lunch-service``), so an expectation
+    changes only when a cited record changes, not when an unrelated catalog edit
+    changes the catalog version or the source file's bytes.
+    """
+
     catalog = result.catalog_resolution
+
+    def key(source_ref_id: str) -> str:
+        try:
+            return source_keys[source_ref_id]
+        except KeyError as error:
+            raise EvaluationFailure(
+                f"result cites a source outside the catalog: {source_ref_id}"
+            ) from error
+
     return {
         "status": result.status,
         "needs_input": [item.model_dump() for item in result.needs_input],
-        "catalog_version": catalog.catalog_version if catalog is not None else None,
         "venue_id": result.brief.venue_id,
         "eligible_menu_ids": [menu.menu_id for menu in catalog.eligible_menus]
         if catalog is not None
@@ -115,8 +141,11 @@ def _result_projection(result: PipelineResult) -> dict[str, object]:
             if result.menu_selection is not None
             else None
         ),
-        "cited_source_ref_ids": (
-            [source.source_ref_id for source in result.menu_selection.cited_source_refs]
+        "cited_sources": (
+            [
+                key(source.source_ref_id)
+                for source in result.menu_selection.cited_source_refs
+            ]
             if result.menu_selection is not None
             else []
         ),
@@ -129,7 +158,7 @@ def _result_projection(result: PipelineResult) -> dict[str, object]:
                     "unit_price": str(line.unit_price.amount),
                     "total": str(line.total.amount),
                     "currency": line.total.currency,
-                    "source_ref_id": line.source_ref.source_ref_id,
+                    "source": key(line.source_ref.source_ref_id),
                 }
                 for line in result.pricing.line_items
             ]
@@ -144,12 +173,41 @@ def _result_projection(result: PipelineResult) -> dict[str, object]:
             if result.pricing is not None
             else None
         ),
-        "pricing_source_ref_ids": (
-            [source.source_ref_id for source in result.pricing.cited_source_refs]
+        "pricing_sources": (
+            [key(source.source_ref_id) for source in result.pricing.cited_source_refs]
             if result.pricing is not None
             else []
         ),
     }
+
+
+def _source_keys(snapshot: CatalogSnapshot) -> dict[str, str]:
+    """Map each source reference ID in a snapshot to its record key."""
+
+    keys: dict[str, str] = {}
+    for spec in snapshot.regional_specifications:
+        keys[spec.source_ref.source_ref_id] = record_key(
+            "regional_specifications",
+            {"region_spec_id": spec.region_spec_id, "version": spec.version},
+        )
+    for venue in snapshot.venues:
+        keys[venue.source_ref.source_ref_id] = record_key(
+            "venues", {"venue_id": venue.venue_id}
+        )
+    for menu in snapshot.menus:
+        keys[menu.source_ref.source_ref_id] = record_key(
+            "menus", {"menu_id": menu.menu_id}
+        )
+    for price in snapshot.price_list_items:
+        keys[price.source_ref.source_ref_id] = record_key(
+            "price_list_items",
+            {
+                "region_spec_id": price.region_spec_id,
+                "region_spec_version": price.region_spec_version,
+                "sku": price.sku,
+            },
+        )
+    return keys
 
 
 def _assert_source_backed(result: PipelineResult) -> None:
@@ -174,12 +232,12 @@ def _assert_source_backed(result: PipelineResult) -> None:
             raise EvaluationFailure("priced line item is missing source provenance")
 
 
-def _sample_snapshot() -> CatalogSnapshot:
-    content = SAMPLE_CATALOG.read_bytes()
+def _snapshot(path: Path) -> CatalogSnapshot:
+    content = path.read_bytes()
     bundle = parse_catalog_manifest(
         SourceDocument(
             provider="local_filesystem",
-            provider_source_id="catalog.json",
+            provider_source_id=path.name,
             content_hash=sha256(content).hexdigest(),
             content=content,
         )

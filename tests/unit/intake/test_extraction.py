@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from datetime import date
 
 import pytest
+from structlog.testing import capture_logs
 
 from catering_agent.intake.extraction import (
     BriefExtractionError,
@@ -94,6 +95,31 @@ def test_value_without_exact_evidence_is_discarded() -> None:
 
     assert result.brief.client_name is None
     assert result.brief.field_evidence == {}
+
+
+def test_extraction_logs_field_names_but_never_brief_text_or_values() -> None:
+    brief_text = "Avery Nguyen wants a dinner; reach avery@example.test."
+    provider = FakeBriefProvider(
+        _response(
+            client_name="Avery Nguyen",
+            client_contact="avery@example.test",
+            field_evidence=_evidence(
+                client_name={"evidence_span": "Avery Nguyen", "confidence": 0.9},
+                client_contact={"evidence_span": "not in the input", "confidence": 1},
+            ),
+        )
+    )
+
+    with capture_logs() as logs:
+        extract_event_brief(provider, brief_text, _context())
+
+    record = next(log for log in logs if log["event"] == "brief_extracted")
+    assert record["prompt_version"] == "extract_brief.v2"
+    assert record["accepted_fields"] == ["client_name"]
+    assert record["dropped_fields"] == ["client_contact"]
+    rendered = repr(logs)
+    assert "Avery" not in rendered
+    assert "example.test" not in rendered
 
 
 def test_provider_output_with_controlled_field_is_rejected() -> None:

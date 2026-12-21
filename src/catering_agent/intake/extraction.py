@@ -11,6 +11,9 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from catering_agent.domain.models import EventBrief, FieldEvidence, Identifier
 from catering_agent.llm.providers.base import BriefExtractionProvider
+from catering_agent.logging import get_logger
+
+_log = get_logger("intake")
 
 PROMPT_VERSION: Literal["extract_brief.v2"] = "extract_brief.v2"
 _EXTRACTED_FIELDS = frozenset(
@@ -114,12 +117,32 @@ def extract_event_brief(
             )
         )
     except ValidationError as error:
+        _log.warning(
+            "brief_extraction_rejected",
+            provider=provider.provider_name,
+            model=provider.model_id,
+            prompt_version=PROMPT_VERSION,
+            error_type="schema_invalid",
+            error_count=error.error_count(),
+        )
         raise BriefExtractionError(
             "provider returned an invalid event-brief schema"
         ) from error
 
     extracted_values, evidence = _evidence_backed_values(
         extraction, brief_text, context
+    )
+    _log.info(
+        "brief_extracted",
+        provider=provider.provider_name,
+        model=provider.model_id,
+        prompt_version=PROMPT_VERSION,
+        accepted_fields=sorted(extracted_values),
+        dropped_fields=sorted(
+            field
+            for field in _EXTRACTED_FIELDS
+            if field not in extracted_values and getattr(extraction, field) is not None
+        ),
     )
     venue_query = extracted_values.pop("venue_query", None)
     brief = EventBrief.model_validate(

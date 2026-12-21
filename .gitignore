@@ -34,6 +34,9 @@ evals/results/
 # Real company documents must never be committed; only sanitized samples
 data/raw/
 
+# Office lock files (created while a document is open in Word/Excel)
+~$*
+
 # Editors / OS
 .vscode/
 .idea/

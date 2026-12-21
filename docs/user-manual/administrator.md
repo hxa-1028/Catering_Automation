@@ -60,6 +60,10 @@ event text and contact information are sent to that provider.
 
 ### Local Ollama test setup
 
+Ollama is for development and testing with synthetic data only. It is not a
+supported provider for a client deployment (see
+`docs/adr/0002-ollama-development-only.md`).
+
 For local CPU-only Llama testing, set the following in `docker/.env`:
 
 ```text
@@ -119,6 +123,33 @@ The command validates every record, records the file hash and source location,
 and activates the entire version in one database transaction. If validation
 fails, it leaves the active catalog unchanged. Confirm readiness afterward at
 `http://127.0.0.1:8080/readyz`.
+
+### What changed: the catalog change report
+
+Each activation prints what changed compared with the catalog that was
+active before: records added, records removed, and each changed field with
+its old and new value. For example:
+
+```text
+Changes from sample-2026-12-10 to sample-next: 0 added, 0 removed, 1 changed.
+  CHANGED  price_list_items/sample-us-west/1/sample-lunch-service  unit_price: 30.00 -> 32.50
+```
+
+Records are matched by their ID (venue, menu, item, or SKU), so moving a row
+within the source file is not reported as a change. The report is also kept
+with that catalog version in the database.
+
+To see the report **before** anything goes live, add `--preview`. It checks
+the catalog and lists the changes, then undoes everything, so the active
+catalog stays exactly as it was:
+
+```powershell
+docker compose --env-file docker/.env -f docker/docker-compose.yml run --rm worker python -m catering_agent.knowledge.ingest --source local --path /app/data/samples --preview
+```
+
+The report only describes differences. It never edits a catalog version or a
+source file; to change a price, the content owner edits the source workbook
+and the catalog is imported again.
 
 Do not publish database or document-converter ports, move secret values into
 environment files, or treat this local prototype as remote production hosting.

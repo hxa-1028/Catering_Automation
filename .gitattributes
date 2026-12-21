@@ -1,0 +1,12 @@
+# Source data and golden expectations must be byte-identical on every OS.
+# A CRLF checkout on Windows changes a source file's content hash, which is
+# recorded as provenance; keep these files LF everywhere.
+data/**/*.json text eol=lf
+data/**/*.yaml text eol=lf
+data/**/*.yml text eol=lf
+evals/**/*.json text eol=lf
+evals/**/*.txt text eol=lf
+
+# Office documents are binary; never convert them.
+*.docx binary
+*.xlsx binary

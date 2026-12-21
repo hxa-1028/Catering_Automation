@@ -8,10 +8,11 @@ from decimal import Decimal
 from uuid import uuid4
 
 from pydantic import ValidationError
-from sqlalchemy import create_engine, select
+from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
+from catering_agent.db.engine import get_engine
 from catering_agent.db.models import (
     AuditEventRecord,
     ProposalLineItemRecord,
@@ -62,13 +63,16 @@ def persist_proposal(proposal: Proposal, database_url: str) -> Proposal:
         raise ProposalPersistenceError(
             "only complete priced proposals can be persisted"
         )
-    engine = create_engine(database_url, pool_pre_ping=True)
+    engine = get_engine(database_url)
     try:
         with Session(engine) as session, session.begin():
             if session.get(ProposalRecord, proposal.proposal_id) is not None:
                 raise ProposalPersistenceError("proposal ID already exists")
             _require_source_references(session, proposal)
             session.add(_proposal_record(proposal))
+            # The records have foreign keys but no relationship(), so the unit
+            # of work does not know the parent row must be inserted first.
+            session.flush()
             session.add_all(_line_item_records(proposal))
             session.add(
                 _audit_event(
@@ -80,8 +84,6 @@ def persist_proposal(proposal: Proposal, database_url: str) -> Proposal:
             )
     except SQLAlchemyError as error:
         raise ProposalPersistenceError("proposal persistence failed") from error
-    finally:
-        engine.dispose()
     return proposal
 
 
@@ -96,7 +98,7 @@ def persist_rendered_proposal(proposal: Proposal, database_url: str) -> Proposal
         raise ProposalPersistenceError(
             "only a complete rendered proposal can be stored"
         )
-    engine = create_engine(database_url, pool_pre_ping=True)
+    engine = get_engine(database_url)
     try:
         with Session(engine) as session, session.begin():
             record = session.get(ProposalRecord, proposal.proposal_id)
@@ -120,15 +122,13 @@ def persist_rendered_proposal(proposal: Proposal, database_url: str) -> Proposal
         raise ProposalPersistenceError(
             "rendered proposal persistence failed"
         ) from error
-    finally:
-        engine.dispose()
     return proposal
 
 
 def list_proposal_summaries(database_url: str) -> tuple[ProposalSummary, ...]:
     """Return persisted proposals without deriving any business values."""
 
-    engine = create_engine(database_url, pool_pre_ping=True)
+    engine = get_engine(database_url)
     try:
         with Session(engine) as session:
             records = tuple(
@@ -148,14 +148,12 @@ def list_proposal_summaries(database_url: str) -> tuple[ProposalSummary, ...]:
             )
     except SQLAlchemyError as error:
         raise ProposalPersistenceError("proposal records are unavailable") from error
-    finally:
-        engine.dispose()
 
 
 def load_proposal(proposal_id: str, database_url: str) -> Proposal | None:
     """Load one immutable proposal snapshot with all stored provenance."""
 
-    engine = create_engine(database_url, pool_pre_ping=True)
+    engine = get_engine(database_url)
     try:
         with Session(engine) as session:
             record = session.get(ProposalRecord, proposal_id)
@@ -180,8 +178,6 @@ def load_proposal(proposal_id: str, database_url: str) -> Proposal | None:
         raise
     except (SQLAlchemyError, ValidationError) as error:
         raise ProposalPersistenceError("stored proposal is unavailable") from error
-    finally:
-        engine.dispose()
 
 
 def list_proposal_audit_events(
@@ -189,7 +185,7 @@ def list_proposal_audit_events(
 ) -> tuple[ProposalAuditEvent, ...]:
     """Return lifecycle evidence in the order actions were recorded."""
 
-    engine = create_engine(database_url, pool_pre_ping=True)
+    engine = get_engine(database_url)
     try:
         with Session(engine) as session:
             return tuple(
@@ -212,8 +208,6 @@ def list_proposal_audit_events(
         raise ProposalPersistenceError(
             "proposal audit history is unavailable"
         ) from error
-    finally:
-        engine.dispose()
 
 
 def transition_proposal(
@@ -227,7 +221,7 @@ def transition_proposal(
 
     if not actor_id.strip():
         raise ProposalReviewError("review actor is required")
-    engine = create_engine(database_url, pool_pre_ping=True)
+    engine = get_engine(database_url)
     try:
         with Session(engine) as session, session.begin():
             record = session.get(ProposalRecord, proposal_id)
@@ -238,8 +232,6 @@ def transition_proposal(
         raise
     except SQLAlchemyError as error:
         raise ProposalPersistenceError("proposal review update failed") from error
-    finally:
-        engine.dispose()
 
 
 def _proposal_from_records(

@@ -13,6 +13,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     ForeignKeyConstraint,
+    Index,
     Numeric,
     String,
     Text,
@@ -48,6 +49,16 @@ class CatalogVersionRecord(Base):
     """A complete validated catalog import that may become active."""
 
     __tablename__ = "catalog_versions"
+    # At most one active catalog: a second activation fails in the database even
+    # if two ingestion runs race (created by migration 20261101_0002).
+    __table_args__ = (
+        Index(
+            "uq_catalog_versions_one_active",
+            "is_active",
+            unique=True,
+            postgresql_where=text("is_active"),
+        ),
+    )
 
     catalog_version: Mapped[str] = mapped_column(String(128), primary_key=True)
     source_hashes: Mapped[list[str]] = mapped_column(JSONB, nullable=False)
@@ -347,7 +358,11 @@ class ProposalLineItemRecord(Base):
 
 
 class AuditEventRecord(Base):
-    """Append-only lifecycle evidence for proposal actions."""
+    """Append-only lifecycle evidence for proposal actions.
+
+    Migration 20261222_0006 adds triggers that reject UPDATE, DELETE, and
+    TRUNCATE on this table.
+    """
 
     __tablename__ = "audit_events"
 

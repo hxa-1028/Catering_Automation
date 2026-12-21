@@ -19,6 +19,7 @@ dependencies = [
     "docxtpl>=0.20.2",
     "itsdangerous>=2.2.0,<3.0.0",
     "msal>=1.34.0,<2.0.0",
+    "tzdata>=2026.5",
 ]
 
 [dependency-groups]
@@ -27,6 +28,7 @@ dev = [
     "mypy>=1.19.0,<2.0.0",
     "pytest>=9.0.0,<10.0.0",
     "ruff>=0.14.0,<1.0.0",
+    "testcontainers[postgres]>=4.13,<5",
 ]
 
 [build-system]
@@ -42,6 +44,9 @@ packages = ["src/catering_agent"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# The repository root holds the `evals` package used by tests; `uv run pytest`
+# does not add it to sys.path on its own (only `python -m pytest` does).
+pythonpath = ["."]
 addopts = "-ra"
 
 [tool.ruff]

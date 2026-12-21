@@ -67,7 +67,34 @@ def test_alembic_current_revision_is_the_current_head() -> None:
     config = Config(str(ROOT / "alembic.ini"))
     script_directory = ScriptDirectory.from_config(config)
 
-    assert script_directory.get_current_head() == "20261210_0005"
+    assert script_directory.get_current_head() == "20261222_0006"
+
+
+def test_model_declares_the_single_active_catalog_index() -> None:
+    indexes = {
+        index.name: index for index in Base.metadata.tables["catalog_versions"].indexes
+    }
+
+    index = indexes["uq_catalog_versions_one_active"]
+    assert index.unique is True
+    assert [column.name for column in index.columns] == ["is_active"]
+    assert str(index.dialect_options["postgresql"]["where"]) == "is_active"
+
+
+def test_audit_events_migration_rejects_update_delete_and_truncate() -> None:
+    migration_text = (
+        ROOT
+        / "src"
+        / "catering_agent"
+        / "db"
+        / "migrations"
+        / "versions"
+        / "20261222_0006_append_only_audit_events.py"
+    ).read_text(encoding="utf-8")
+
+    assert "BEFORE UPDATE OR DELETE ON audit_events" in migration_text
+    assert "BEFORE TRUNCATE ON audit_events" in migration_text
+    assert "def downgrade()" in migration_text
 
 
 def test_catalog_records_are_keyed_by_immutable_catalog_version() -> None:

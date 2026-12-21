@@ -23,10 +23,14 @@ class IntakeAssessment(BaseModel):
 def assess_event_brief(
     brief: EventBrief,
     *,
-    reference_date: date | None = None,
+    reference_date: date,
     require_venue_id: bool = True,
 ) -> IntakeAssessment:
-    """Return every missing or invalid required field without supplying a value."""
+    """Return every missing or invalid required field without supplying a value.
+
+    ``reference_date`` is "today" in the selected region's timezone; the
+    caller supplies it so the host machine's clock date is never used.
+    """
 
     needs_input: list[NeedInput] = []
     _require_client_name(brief.client_name, needs_input)
@@ -38,7 +42,7 @@ def assess_event_brief(
     _require_text(brief.event_type, "event_type", needs_input)
     _require_service_styles(brief, needs_input)
     _require_text(brief.preferred_language, "preferred_language", needs_input)
-    _require_event_date(brief.event_date, reference_date or date.today(), needs_input)
+    _require_event_date(brief.event_date, reference_date, needs_input)
 
     return IntakeAssessment(
         status="NEEDS_CLARIFICATION" if needs_input else "READY",

@@ -13,6 +13,7 @@ def test_golden_suite_matches_every_recorded_expectation() -> None:
         "golden-06-preferred-menu-selection",
         "golden-07-priced-station",
         "golden-08-past-event-date",
+        "golden-09-missing-menu-price",
     )
 
 
