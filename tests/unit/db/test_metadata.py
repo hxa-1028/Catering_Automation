@@ -67,10 +67,15 @@ def test_alembic_current_revision_is_the_current_head() -> None:
     config = Config(str(ROOT / "alembic.ini"))
     script_directory = ScriptDirectory.from_config(config)
 
-    assert script_directory.get_current_head() == "20261128_0004"
+    assert script_directory.get_current_head() == "20261210_0005"
 
 
 def test_catalog_records_are_keyed_by_immutable_catalog_version() -> None:
+    assert {
+        column.name
+        for column in Base.metadata.tables["regional_specifications"].primary_key
+    } == {"region_spec_id", "version", "catalog_version"}
+
     expected_keys = {
         "venues": {"venue_id", "catalog_version"},
         "menus": {"menu_id", "catalog_version"},
@@ -93,6 +98,22 @@ def test_catalog_records_are_keyed_by_immutable_catalog_version() -> None:
         assert {
             column.name for column in Base.metadata.tables[table_name].primary_key
         } == expected_key
+
+
+def test_catalog_records_reference_their_catalog_regional_specification() -> None:
+    for table_name in (
+        "venues",
+        "menus",
+        "price_list_items",
+        "business_rules",
+        "proposals",
+    ):
+        assert any(
+            foreign_key.referred_table.name == "regional_specifications"
+            and set(foreign_key.column_keys)
+            == {"region_spec_id", "region_spec_version", "catalog_version"}
+            for foreign_key in Base.metadata.tables[table_name].foreign_key_constraints
+        )
 
 
 def test_proposal_records_preserve_totals_and_source_backed_line_identity() -> None:

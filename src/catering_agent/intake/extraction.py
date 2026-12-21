@@ -12,7 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from catering_agent.domain.models import EventBrief, FieldEvidence, Identifier
 from catering_agent.llm.providers.base import BriefExtractionProvider
 
-PROMPT_VERSION: Literal["extract_brief.v1"] = "extract_brief.v1"
+PROMPT_VERSION: Literal["extract_brief.v2"] = "extract_brief.v2"
 _EXTRACTED_FIELDS = frozenset(
     {
         "client_name",
@@ -42,6 +42,8 @@ class ExtractionContext(BaseModel):
     region_spec_id: Identifier
     region_spec_version: Identifier
     preferred_language: Identifier
+    allowed_event_types: tuple[Identifier, ...] = ()
+    allowed_service_styles: tuple[Identifier, ...] = ()
 
 
 class EventBriefEvidence(BaseModel):
@@ -90,7 +92,7 @@ class BriefExtractionResult(BaseModel):
     venue_query: str | None = None
     provider: Identifier
     model: Identifier
-    prompt_version: Literal["extract_brief.v1"] = PROMPT_VERSION
+    prompt_version: Literal["extract_brief.v2"] = PROMPT_VERSION
 
 
 def extract_event_brief(
@@ -106,7 +108,7 @@ def extract_event_brief(
     try:
         extraction = EventBriefExtraction.model_validate(
             provider.extract(
-                system_prompt=_extract_brief_prompt(),
+                system_prompt=_extract_brief_prompt(context),
                 user_brief=_delimit_brief(brief_text),
                 output_schema=_provider_output_schema(provider.provider_name),
             )
@@ -116,7 +118,9 @@ def extract_event_brief(
             "provider returned an invalid event-brief schema"
         ) from error
 
-    extracted_values, evidence = _evidence_backed_values(extraction, brief_text)
+    extracted_values, evidence = _evidence_backed_values(
+        extraction, brief_text, context
+    )
     venue_query = extracted_values.pop("venue_query", None)
     brief = EventBrief.model_validate(
         {
@@ -136,20 +140,38 @@ def extract_event_brief(
 
 
 def _evidence_backed_values(
-    extraction: EventBriefExtraction, brief_text: str
+    extraction: EventBriefExtraction,
+    brief_text: str,
+    context: ExtractionContext,
 ) -> tuple[dict[str, object], dict[str, FieldEvidence]]:
     values: dict[str, object] = {}
     evidence: dict[str, FieldEvidence] = {}
     for field in _EXTRACTED_FIELDS:
         value = getattr(extraction, field)
         field_evidence = getattr(extraction.field_evidence, field)
-        if value is not None and _has_valid_evidence(
-            field, value, field_evidence, brief_text
+        if (
+            value is not None
+            and _has_valid_evidence(field, value, field_evidence, brief_text)
+            and _is_allowed_catalog_value(field, value, context)
         ):
             assert field_evidence is not None
             values[field] = value
             evidence[field] = field_evidence
     return values, evidence
+
+
+def _is_allowed_catalog_value(
+    field: str, value: object, context: ExtractionContext
+) -> bool:
+    if field == "event_type" and context.allowed_event_types:
+        return isinstance(value, str) and value in context.allowed_event_types
+    if field == "service_styles" and context.allowed_service_styles:
+        return (
+            isinstance(value, tuple)
+            and bool(value)
+            and all(style in context.allowed_service_styles for style in value)
+        )
+    return True
 
 
 def _has_valid_evidence(
@@ -205,11 +227,19 @@ def _without_anthropic_unsupported_constraints(value: object) -> object:
     return value
 
 
-def _extract_brief_prompt() -> str:
-    return (
+def _extract_brief_prompt(context: ExtractionContext) -> str:
+    prompt = (
         files("catering_agent.llm.prompts")
-        .joinpath("extract_brief.v1.md")
+        .joinpath("extract_brief.v2.md")
         .read_text(encoding="utf-8")
+    )
+    event_types = ", ".join(context.allowed_event_types) or "(none configured)"
+    service_styles = ", ".join(context.allowed_service_styles) or "(none configured)"
+    return (
+        f"{prompt}\n\n<approved_intake_values>\n"
+        f"event_type IDs: {event_types}\n"
+        f"service_style IDs: {service_styles}\n"
+        "</approved_intake_values>"
     )
 
 

@@ -55,7 +55,9 @@ def test_menu_without_an_explicit_price_mapping_fails_closed() -> None:
     snapshot, resolution = _resolved_snapshot()
     assert resolution.venue is not None
     assert resolution.regional_specification is not None
-    station = next(menu for menu in snapshot.menus if menu.menu_id == "sample-station")
+    station = next(
+        menu for menu in snapshot.menus if menu.menu_id == "sample-station"
+    ).model_copy(update={"price_sku": None})
     studio = next(
         venue for venue in snapshot.venues if venue.venue_id == "sample-studio-loft"
     )

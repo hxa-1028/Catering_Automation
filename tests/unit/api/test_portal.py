@@ -18,6 +18,7 @@ from catering_agent.config import Settings
 from catering_agent.domain.models import (
     EventBrief,
     Money,
+    NeedInput,
     Proposal,
     ProposalLineItem,
     ProposalStatus,
@@ -105,7 +106,10 @@ def test_draft_request_displays_needs_input_without_persisting_a_proposal(
             pipeline_result=PipelineResult(
                 status="NEEDS_CLARIFICATION",
                 brief=EventBrief(),
-                needs_input=(),
+                needs_input=(
+                    NeedInput(field="event_date", reason="in_past"),
+                    NeedInput(field="venue", reason="not_in_regional_catalog"),
+                ),
             )
         )
 
@@ -126,6 +130,8 @@ def test_draft_request_displays_needs_input_without_persisting_a_proposal(
     assert generated == [True]
     assert "Draft needs input" in response.text
     assert "No proposal draft was created" in response.text
+    assert "This date is in the past" in response.text
+    assert "not in the selected regional catalog" in response.text
 
 
 def test_review_page_and_artifact_download_use_persisted_proposal_only(

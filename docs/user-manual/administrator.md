@@ -12,7 +12,9 @@ their values to Git or `docker/.env`.
 
 1. `docker/secrets/db_password` — the generated PostgreSQL password.
 2. `docker/secrets/llm_api_key` — the configured provider key, used only when
-   the LLM extraction step runs.
+   the LLM extraction step runs when Anthropic or OpenAI is selected. Ollama
+   does not read its contents, but the shared Compose configuration still
+   expects the existing file.
 3. `docker/secrets/entra_client_secret` — the Microsoft Entra web-app client
    secret supplied by the client's Entra administrator.
 4. `docker/secrets/auth_session_secret` — a locally generated random secret
@@ -50,11 +52,40 @@ finally {
 }
 ```
 
-In `docker/.env`, set `LLM_PROVIDER` to `anthropic` or `openai`, and set
-`LLM_MODEL` to the approved pinned model ID. Keep its API key only in
-`docker/secrets/llm_api_key`. Confirm the client's approved data-handling
-arrangement before enabling extraction, because submitted event text and
-contact information are sent to that provider.
+In `docker/.env`, set `LLM_PROVIDER` to `anthropic`, `openai`, or `ollama`,
+and set `LLM_MODEL` to the approved pinned model ID. Keep a hosted-provider
+API key only in `docker/secrets/llm_api_key`. Confirm the client's approved
+data-handling arrangement before enabling a hosted provider, because submitted
+event text and contact information are sent to that provider.
+
+### Local Ollama test setup
+
+For local CPU-only Llama testing, set the following in `docker/.env`:
+
+```text
+LLM_PROVIDER=ollama
+LLM_MODEL=llama3.2:3b
+```
+
+Start the optional internal Ollama service with the rest of the runtime. Its
+port is intentionally not published to Windows or a network:
+
+```powershell
+docker compose --profile local-llm --env-file docker/.env -f docker/docker-compose.yml up -d --build
+```
+
+After the `ollama` container is running, download the model once into its
+persistent Docker volume:
+
+```powershell
+docker compose --profile local-llm --env-file docker/.env -f docker/docker-compose.yml exec ollama ollama pull llama3.2:3b
+```
+
+The first download requires internet access and uses several GB of Docker disk
+space. The model runs on the local machine; it has no API key and does not send
+the event brief to OpenAI or Anthropic. Run the portal draft test only after
+the download succeeds. On a CPU-only laptop, the first schema-constrained
+extraction can take up to three minutes. Do not expose Ollama port 11434.
 
 Start the services with:
 

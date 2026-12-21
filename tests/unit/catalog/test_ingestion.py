@@ -20,13 +20,13 @@ SAMPLE_PATH = ROOT / "data" / "samples" / "catalog.json"
 def test_sanitized_sample_catalog_has_complete_provenance() -> None:
     bundle = parse_catalog_manifest(_sample_document())
 
-    assert bundle.catalog_version == "sample-2026-11-22"
+    assert bundle.catalog_version == "sample-2026-12-10"
     assert len(bundle.regional_specifications) == 1
     assert len(bundle.venues) == 3
     assert len(bundle.menus) == 5
     assert len(bundle.menu_items) == 5
-    assert len(bundle.price_list_items) == 5
-    assert len(bundle.source_refs) == 20
+    assert len(bundle.price_list_items) == 6
+    assert len(bundle.source_refs) == 21
     assert all(
         source_ref.content_hash == bundle.source_hashes[0]
         for source_ref in bundle.source_refs
@@ -73,7 +73,7 @@ def test_cli_dry_run_validates_the_sample_without_database_access(
     )
 
     assert exit_code == 0
-    assert "Validated catalog version sample-2026-11-22" in capsys.readouterr().out
+    assert "Validated catalog version sample-2026-12-10" in capsys.readouterr().out
 
 
 def _sample_payload() -> dict[str, object]:

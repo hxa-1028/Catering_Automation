@@ -52,13 +52,13 @@ def test_assembles_a_reproducible_source_backed_priced_proposal() -> None:
     assert proposal.status == ProposalStatus.PRICED
     assert proposal.total is not None
     assert proposal.total.amount == 1600
-    assert proposal.prompt_version == "extract_brief.v1|select_menu.v1"
+    assert proposal.prompt_version == "extract_brief.v2|deterministic_exact_menu.v1"
     assert [line.line_item_id for line in proposal.line_items] == [
         "sample-lunch-service",
         "sample-venue-fee",
     ]
     assert len(proposal.source_refs) == 5
-    assert proposal.catalog_version == "sample-2026-11-22"
+    assert proposal.catalog_version == "sample-2026-12-10"
     assert proposal.original_brief_text == _brief_text()
 
 

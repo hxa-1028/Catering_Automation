@@ -79,7 +79,7 @@ class RegionalSpecificationRecord(Base):
     currency: Mapped[str] = mapped_column(String(3), nullable=False)
     formatting_rules: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
     catalog_version: Mapped[str] = mapped_column(
-        ForeignKey("catalog_versions.catalog_version"), nullable=False
+        ForeignKey("catalog_versions.catalog_version"), primary_key=True
     )
     regional_policy_version: Mapped[str] = mapped_column(String(128), nullable=False)
     rules_version: Mapped[str] = mapped_column(String(128), nullable=False)
@@ -123,10 +123,11 @@ class VenueRecord(Base):
 
     __table_args__ = (
         ForeignKeyConstraint(
-            ["region_spec_id", "region_spec_version"],
+            ["region_spec_id", "region_spec_version", "catalog_version"],
             [
                 "regional_specifications.region_spec_id",
                 "regional_specifications.version",
+                "regional_specifications.catalog_version",
             ],
         ),
     )
@@ -164,10 +165,11 @@ class MenuRecord(Base):
             name="menu_effective_window",
         ),
         ForeignKeyConstraint(
-            ["region_spec_id", "region_spec_version"],
+            ["region_spec_id", "region_spec_version", "catalog_version"],
             [
                 "regional_specifications.region_spec_id",
                 "regional_specifications.version",
+                "regional_specifications.catalog_version",
             ],
         ),
     )
@@ -232,10 +234,11 @@ class PriceListItemRecord(Base):
             name="price_effective_window",
         ),
         ForeignKeyConstraint(
-            ["region_spec_id", "region_spec_version"],
+            ["region_spec_id", "region_spec_version", "catalog_version"],
             [
                 "regional_specifications.region_spec_id",
                 "regional_specifications.version",
+                "regional_specifications.catalog_version",
             ],
         ),
     )
@@ -266,10 +269,11 @@ class BusinessRuleRecord(Base):
             name="business_rule_effective_window",
         ),
         ForeignKeyConstraint(
-            ["region_spec_id", "region_spec_version"],
+            ["region_spec_id", "region_spec_version", "catalog_version"],
             [
                 "regional_specifications.region_spec_id",
                 "regional_specifications.version",
+                "regional_specifications.catalog_version",
             ],
         ),
     )
@@ -313,10 +317,11 @@ class ProposalRecord(Base):
 
     __table_args__ = (
         ForeignKeyConstraint(
-            ["region_spec_id", "region_spec_version"],
+            ["region_spec_id", "region_spec_version", "catalog_version"],
             [
                 "regional_specifications.region_spec_id",
                 "regional_specifications.version",
+                "regional_specifications.catalog_version",
             ],
         ),
     )

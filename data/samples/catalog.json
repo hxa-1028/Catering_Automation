@@ -1,5 +1,5 @@
 {
-  "catalog_version": "sample-2026-11-22",
+  "catalog_version": "sample-2026-12-10",
   "regional_specifications": [
     {
       "region_spec_id": "sample-us-west",
@@ -119,7 +119,8 @@
       "event_types": ["wedding", "corporate"],
       "service_styles": ["station"],
       "venue_ids": ["sample-studio-loft"],
-      "sections": ["main"]
+      "sections": ["main"],
+      "price_sku": "sample-station-service"
     }
   ],
   "menu_items": [
@@ -232,6 +233,17 @@
       "description": "Synthetic reception service",
       "unit": "per_guest",
       "unit_price": {"amount": "35.00", "currency": "USD"},
+      "min_qty": "1",
+      "effective_window": {"effective_from": "2026-01-01"}
+    },
+    {
+      "sku": "sample-station-service",
+      "region_spec_id": "sample-us-west",
+      "region_spec_version": "1",
+      "locale": "en-US",
+      "description": "Synthetic station service",
+      "unit": "per_guest",
+      "unit_price": {"amount": "45.00", "currency": "USD"},
       "min_qty": "1",
       "effective_window": {"effective_from": "2026-01-01"}
     }

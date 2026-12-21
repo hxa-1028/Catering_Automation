@@ -32,7 +32,7 @@ class Settings(BaseSettings):
     database_user: str = "catering"
     db_password_secret_file: Path = Path("/run/secrets/db_password")
     llm_api_key_secret_file: Path = Path("/run/secrets/llm_api_key")
-    llm_provider: Literal["anthropic", "openai"] = "anthropic"
+    llm_provider: Literal["anthropic", "ollama", "openai"] = "anthropic"
     llm_model: str | None = None
     gotenberg_url: str = "http://docconv:3000"
     identity_provider: Literal["entra"] = "entra"
@@ -73,9 +73,13 @@ class Settings(BaseSettings):
     def required_secrets_loaded(self) -> bool:
         """Check the Compose-managed secrets needed by app and worker services."""
 
+        llm_secret_loaded = (
+            self.llm_provider == "ollama"
+            or self._read_secret_file(self.llm_api_key_secret_file) is not None
+        )
         return (
             self._read_secret_file(self.db_password_secret_file) is not None
-            and self._read_secret_file(self.llm_api_key_secret_file) is not None
+            and llm_secret_loaded
             and self._read_secret_file(self.entra_client_secret_file) is not None
             and self.has_complete_identity_configuration()
         )
