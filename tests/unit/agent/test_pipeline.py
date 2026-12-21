@@ -2,11 +2,11 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import UTC, date, datetime
 from hashlib import sha256
 from pathlib import Path
 
-from catering_agent.agent.pipeline import PipelineRequest, run_pipeline
+from catering_agent.agent.pipeline import PipelineRequest, _regional_today, run_pipeline
 from catering_agent.catalog.ingestion import parse_catalog_manifest
 from catering_agent.catalog.resolution import CatalogSnapshot
 from catering_agent.intake.extraction import ExtractionContext
@@ -310,6 +310,41 @@ def test_unapproved_service_style_is_discarded_before_catalog_resolution() -> No
     assert result.catalog_resolution is None
     assert [item.model_dump() for item in result.needs_input] == [
         {"field": "service_styles", "reason": "missing"}
+    ]
+
+
+def test_regional_today_uses_the_regional_timezone_not_utc() -> None:
+    # 05:00 UTC on 2 June is still 1 June (22:00) in America/Los_Angeles.
+    now = datetime(2026, 6, 2, 5, 0, tzinfo=UTC)
+
+    assert _regional_today(_snapshot(), _request().context, now) == date(2026, 6, 1)
+
+
+def test_regional_today_is_unknown_for_an_unconfigured_region() -> None:
+    context = ExtractionContext(
+        region_spec_id="sample-us-west",
+        region_spec_version="unknown-version",
+        preferred_language="en-US",
+    )
+
+    assert _regional_today(_snapshot(), context) is None
+
+
+def test_pipeline_fails_closed_when_regional_today_cannot_be_resolved() -> None:
+    request = _request(
+        reference_date=None,
+        context=ExtractionContext(
+            region_spec_id="sample-us-west",
+            region_spec_version="unknown-version",
+            preferred_language="en-US",
+        ),
+    )
+
+    result = run_pipeline(FakeBriefProvider(_complete_response()), _snapshot(), request)
+
+    assert result.status == "NEEDS_CLARIFICATION"
+    assert [item.model_dump() for item in result.needs_input] == [
+        {"field": "regional_specification", "reason": "timezone_unresolved"}
     ]
 
 

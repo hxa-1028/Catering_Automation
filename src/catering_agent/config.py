@@ -34,7 +34,12 @@ class Settings(BaseSettings):
     llm_api_key_secret_file: Path = Path("/run/secrets/llm_api_key")
     llm_provider: Literal["anthropic", "ollama", "openai"] = "anthropic"
     llm_model: str | None = None
+    ollama_chat_url: str = "http://ollama:11434/api/chat"
     gotenberg_url: str = "http://docconv:3000"
+    # Approved venue DOCX templates. The default is the sanitized sample set;
+    # a client deployment must point this at its approved template location.
+    template_directory: Path = Path("/app/data/samples/templates")
+    docstore_directory: Path = Path("/data/docstore")
     identity_provider: Literal["entra"] = "entra"
     entra_tenant_id: UUID | None = None
     entra_client_id: UUID | None = None

@@ -1,0 +1,1 @@
+{"status":"NEEDS_CLARIFICATION","needs_input":[{"field":"pricing","reason":"missing_menu_price"}],"venue_id":"sample-studio-loft","eligible_menu_ids":["sample-station"],"selected_menu_id":"sample-station","cited_sources":["regional_specifications/sample-us-west/1","venues/sample-studio-loft","menus/sample-station"],"line_items":[],"total":null,"pricing_sources":[]}

@@ -10,6 +10,7 @@ from openai import OpenAI
 
 from catering_agent.constants import LLM_REQUEST_TIMEOUT_S, LLM_TEMPERATURE_EXTRACTION
 from catering_agent.llm.providers.base import LLMProviderError
+from catering_agent.llm.providers.telemetry import llm_call, sdk_usage
 
 
 class OpenAIBriefExtractionProvider:
@@ -32,24 +33,9 @@ class OpenAIBriefExtractionProvider:
         user_brief: str,
         output_schema: Mapping[str, object],
     ) -> Mapping[str, object]:
-        response = self._client.responses.create(
-            model=self.model_id,
-            temperature=LLM_TEMPERATURE_EXTRACTION,
-            store=False,
-            input=[
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_brief},
-            ],
-            text={
-                "format": {
-                    "type": "json_schema",
-                    "name": "event_brief",
-                    "strict": True,
-                    "schema": dict(output_schema),
-                }
-            },
+        return self._structured_call(
+            "event-brief", "event_brief", system_prompt, user_brief, output_schema
         )
-        return _structured_output(response, "event-brief")
 
     def select_menu(
         self,
@@ -58,24 +44,42 @@ class OpenAIBriefExtractionProvider:
         selection_input: str,
         output_schema: Mapping[str, object],
     ) -> Mapping[str, object]:
-        response = self._client.responses.create(
-            model=self.model_id,
-            temperature=LLM_TEMPERATURE_EXTRACTION,
-            store=False,
-            input=[
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": selection_input},
-            ],
-            text={
-                "format": {
-                    "type": "json_schema",
-                    "name": "menu_selection",
-                    "strict": True,
-                    "schema": dict(output_schema),
-                }
-            },
+        return self._structured_call(
+            "menu-selection",
+            "menu_selection",
+            system_prompt,
+            selection_input,
+            output_schema,
         )
-        return _structured_output(response, "menu-selection")
+
+    def _structured_call(
+        self,
+        request_name: str,
+        schema_name: str,
+        system_prompt: str,
+        user_content: str,
+        output_schema: Mapping[str, object],
+    ) -> Mapping[str, object]:
+        with llm_call(self.provider_name, self.model_id, request_name) as call:
+            response = self._client.responses.create(
+                model=self.model_id,
+                temperature=LLM_TEMPERATURE_EXTRACTION,
+                store=False,
+                input=[
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_content},
+                ],
+                text={
+                    "format": {
+                        "type": "json_schema",
+                        "name": schema_name,
+                        "strict": True,
+                        "schema": dict(output_schema),
+                    }
+                },
+            )
+            call.update(sdk_usage(response))
+            return _structured_output(response, request_name)
 
 
 def _structured_output(response: Any, request_name: str) -> Mapping[str, object]:

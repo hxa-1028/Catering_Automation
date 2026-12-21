@@ -4,14 +4,16 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date
+from threading import Lock
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
-from sqlalchemy import create_engine, select
+from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from catering_agent.catalog.ingestion import CatalogBundle
+from catering_agent.db.engine import get_engine
 from catering_agent.db.models import (
     CatalogVersionRecord,
     MenuRecord,
@@ -166,6 +168,35 @@ def load_active_catalog_snapshot(session: Session) -> CatalogSnapshot:
         raise CatalogResolutionError("exactly one active catalog version is required")
 
     catalog_version = active_catalogs[0].catalog_version
+    # A catalog version is immutable once imported, so its snapshot can be reused
+    # until a different version becomes active.
+    with _snapshot_lock:
+        if _snapshot_cache is not None and _snapshot_cache[0] == catalog_version:
+            return _snapshot_cache[1]
+    snapshot = _load_snapshot(session, catalog_version)
+    _remember_snapshot(catalog_version, snapshot)
+    return snapshot
+
+
+_snapshot_lock = Lock()
+_snapshot_cache: tuple[str, CatalogSnapshot] | None = None
+
+
+def _remember_snapshot(catalog_version: str, snapshot: CatalogSnapshot) -> None:
+    global _snapshot_cache
+    with _snapshot_lock:
+        _snapshot_cache = (catalog_version, snapshot)
+
+
+def clear_snapshot_cache() -> None:
+    """Forget the cached snapshot (tests and administrative tooling)."""
+
+    global _snapshot_cache
+    with _snapshot_lock:
+        _snapshot_cache = None
+
+
+def _load_snapshot(session: Session, catalog_version: str) -> CatalogSnapshot:
     regional_records = tuple(
         session.scalars(
             select(RegionalSpecificationRecord).where(
@@ -236,14 +267,12 @@ def resolve_active_catalog(
 ) -> CatalogResolution:
     """Resolve a lookup against the active PostgreSQL catalog version."""
 
-    engine = create_engine(database_url, pool_pre_ping=True)
+    engine = get_engine(database_url)
     try:
         with Session(engine) as session:
             return resolve_catalog(load_active_catalog_snapshot(session), lookup)
     except SQLAlchemyError as error:
         raise CatalogResolutionError("active catalog is unavailable") from error
-    finally:
-        engine.dispose()
 
 
 def _needs_input(catalog_version: str, field: str, reason: str) -> CatalogResolution:

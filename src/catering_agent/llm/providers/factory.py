@@ -20,7 +20,9 @@ def create_brief_extraction_provider(settings: Settings) -> BriefExtractionProvi
         raise LLMConfigurationError("LLM model ID is not configured")
 
     if settings.llm_provider == "ollama":
-        return OllamaBriefExtractionProvider(model_id)
+        return OllamaBriefExtractionProvider(
+            model_id, chat_url=settings.ollama_chat_url
+        )
 
     api_key = settings.resolved_llm_api_key()
     if api_key is None:

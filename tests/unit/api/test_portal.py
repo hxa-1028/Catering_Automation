@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Mapping
 from datetime import date
 from decimal import Decimal
 from hashlib import sha256
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from catering_agent.agent.draft_generation import DraftGenerationResult
@@ -33,6 +35,7 @@ from catering_agent.integrations.identity import (
 from catering_agent.integrations.local_source import SourceDocument
 
 ROOT = Path(__file__).parents[3]
+SAMPLE_CONTEXT = "sample-us-west|1|en-US"
 
 
 class FakeIdentityProvider:
@@ -87,10 +90,46 @@ def test_draft_request_requires_a_valid_csrf_token(
 
     response = client.post(
         "/portal/drafts",
-        data={"brief_text": "Sanitized event brief", "context_key": "0"},
+        data={"brief_text": "Sanitized event brief", "context_key": SAMPLE_CONTEXT},
     )
 
     assert response.status_code == 403
+
+
+def test_portal_form_submits_context_ids_not_list_positions(
+    tmp_path: Path, monkeypatch: object
+) -> None:
+    monkeypatch.setattr(portal, "_active_snapshot", lambda _: _snapshot())
+    monkeypatch.setattr(portal, "_proposal_summaries", lambda _: ())
+    client = _authenticated_client(tmp_path)
+
+    response = client.get("/portal")
+
+    assert f'value="{SAMPLE_CONTEXT}"' in response.text
+
+
+def test_stale_or_positional_context_key_is_rejected(
+    tmp_path: Path, monkeypatch: object
+) -> None:
+    monkeypatch.setattr(portal, "_active_snapshot", lambda _: _snapshot())
+    monkeypatch.setattr(portal, "create_brief_extraction_provider", lambda _: object())
+    generated: list[object] = []
+    monkeypatch.setattr(
+        portal, "generate_draft", lambda *_, **__: generated.append(True)
+    )
+    client = _authenticated_client(tmp_path)
+    token = client.get("/auth/me").json()["csrf_token"]
+
+    responses = [
+        client.post(
+            "/portal/drafts",
+            data={"csrf_token": token, "brief_text": "Sanitized", "context_key": key},
+        )
+        for key in ("0", "sample-us-west|retired-version|en-US")
+    ]
+
+    assert [response.status_code for response in responses] == [422, 422]
+    assert generated == []
 
 
 def test_draft_request_displays_needs_input_without_persisting_a_proposal(
@@ -101,6 +140,9 @@ def test_draft_request_displays_needs_input_without_persisting_a_proposal(
     generated: list[object] = []
 
     def generate(*_: object, **__: object) -> DraftGenerationResult:
+        # Draft generation must run in a worker thread, never on the event loop.
+        with pytest.raises(RuntimeError):
+            asyncio.get_running_loop()
         generated.append(True)
         return DraftGenerationResult(
             pipeline_result=PipelineResult(
@@ -122,7 +164,7 @@ def test_draft_request_displays_needs_input_without_persisting_a_proposal(
         data={
             "csrf_token": csrf_token,
             "brief_text": "Sanitized event brief",
-            "context_key": "0",
+            "context_key": SAMPLE_CONTEXT,
         },
     )
 
@@ -145,10 +187,9 @@ def test_review_page_and_artifact_download_use_persisted_proposal_only(
     docx_path = artifact_directory / "proposal.docx"
     docx_path.write_bytes(b"sanitized")
     proposal_record = _rendered_proposal(docx_path, pdf_path)
-    monkeypatch.setattr(portal, "_DOCSTORE_DIRECTORY", docstore)
     monkeypatch.setattr(portal, "_proposal_or_not_found", lambda *_: proposal_record)
     monkeypatch.setattr(portal, "_proposal_audit_events", lambda *_: ())
-    client = _authenticated_client(tmp_path)
+    client = _authenticated_client(tmp_path, docstore=docstore)
 
     review = client.get("/portal/proposals/proposal-001")
     artifact = client.get("/portal/proposals/proposal-001/artifacts/pdf")
@@ -216,17 +257,20 @@ def test_non_reviewer_cannot_call_approval_action(
 def test_artifact_path_outside_docstore_is_not_served(
     tmp_path: Path, monkeypatch: object
 ) -> None:
-    monkeypatch.setattr(portal, "_DOCSTORE_DIRECTORY", tmp_path / "docstore")
     proposal_record = _rendered_proposal(
         tmp_path / "outside.docx", tmp_path / "outside.pdf"
     )
     monkeypatch.setattr(portal, "_proposal_or_not_found", lambda *_: proposal_record)
-    client = _authenticated_client(tmp_path)
+    client = _authenticated_client(tmp_path, docstore=tmp_path / "docstore")
 
     assert client.get("/portal/proposals/proposal-001/artifacts/pdf").status_code == 404
 
 
-def _app(tmp_path: Path, username: str = "reviewer@example.test"):
+def _app(
+    tmp_path: Path,
+    username: str = "reviewer@example.test",
+    docstore: Path | None = None,
+):
     session_secret = tmp_path / "auth_session_secret"
     session_secret.write_text("sanitized-session-signing-secret", encoding="utf-8")
     return create_app(
@@ -235,15 +279,18 @@ def _app(tmp_path: Path, username: str = "reviewer@example.test"):
             database_url="postgresql+psycopg://unused",
             auth_session_secret_file=session_secret,
             reviewer_allowlist=("reviewer@example.test",),
+            docstore_directory=docstore or tmp_path / "docstore",
         ),
         identity_provider=FakeIdentityProvider(username),
     )
 
 
 def _authenticated_client(
-    tmp_path: Path, username: str = "reviewer@example.test"
+    tmp_path: Path,
+    username: str = "reviewer@example.test",
+    docstore: Path | None = None,
 ) -> TestClient:
-    client = TestClient(_app(tmp_path, username), follow_redirects=False)
+    client = TestClient(_app(tmp_path, username, docstore), follow_redirects=False)
     client.get("/auth/login")
     callback = client.post(
         "/auth/callback", data={"code": "ok", "state": "expected-state"}

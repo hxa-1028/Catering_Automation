@@ -86,6 +86,10 @@ uv run pytest
 uv run python -m evals.run --suite golden --mode structured
 ```
 
+`tests/integration` starts a disposable PostgreSQL + pgvector container (the
+same pinned image as Compose) and is skipped when Docker Desktop is not
+running. It never touches the Compose stack or its volumes.
+
 Run the development server:
 
 ```powershell

@@ -3,16 +3,22 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Collection, Iterable, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from hashlib import sha256
 from typing import Any
 
 from pydantic import BaseModel, ValidationError
-from sqlalchemy import create_engine, update
+from sqlalchemy import select, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
+from catering_agent.catalog.change_report import (
+    RECORD_KEY_FIELDS,
+    CatalogChangeReport,
+    build_change_report,
+)
+from catering_agent.db.engine import get_engine
 from catering_agent.db.models import (
     BusinessRuleRecord,
     CatalogVersionRecord,
@@ -43,6 +49,11 @@ _COLLECTIONS = (
     "price_list_items",
     "business_rules",
 )
+
+# A source reference ID is derived from the record key fields, never from the
+# record's position or from the bytes of the whole source file, so an unrelated
+# edit cannot change another record's ID.
+_RECORD_KEY_FIELDS = RECORD_KEY_FIELDS
 
 
 class CatalogValidationError(ValueError):
@@ -86,6 +97,8 @@ class IngestResult:
 
     catalog_version: str
     validation_report: dict[str, Any]
+    # None when this exact catalog was already active (nothing was imported).
+    change_report: CatalogChangeReport | None = None
 
 
 def parse_catalog_manifest(document: SourceDocument) -> CatalogBundle:
@@ -253,9 +266,13 @@ def parse_catalog_manifest(document: SourceDocument) -> CatalogBundle:
 
 
 def persist_catalog(bundle: CatalogBundle, database_url: str) -> IngestResult:
-    """Write a validated snapshot and activate it atomically."""
+    """Write a validated snapshot and activate it atomically.
 
-    engine = create_engine(database_url, pool_pre_ping=True)
+    The stored validation report includes a change report against the catalog
+    that was active before, so every activation records what it changed.
+    """
+
+    engine = get_engine(database_url)
     try:
         with Session(engine) as session, session.begin():
             existing_catalog = session.get(CatalogVersionRecord, bundle.catalog_version)
@@ -272,43 +289,89 @@ def persist_catalog(bundle: CatalogBundle, database_url: str) -> IngestResult:
                     "catalog_version has already been imported"
                 )
 
-            catalog_record = CatalogVersionRecord(
-                catalog_version=bundle.catalog_version,
-                source_hashes=list(bundle.source_hashes),
-                validation_report=bundle.validation_report,
-                is_active=False,
-            )
-            session.add(catalog_record)
-            session.flush()
-            session.add_all(_source_reference_records(bundle.source_refs))
-            session.flush()
-            session.add_all(_regional_specification_records(bundle))
-            session.flush()
-            session.add_all(_venue_records(bundle))
-            session.add_all(_menu_records(bundle))
-            session.add_all(_price_list_item_records(bundle))
-            session.add_all(_business_rule_records(bundle))
-            session.flush()
-            session.add_all(_menu_item_records(bundle))
-            session.flush()
-
+            catalog_record, change_report = _write_catalog(session, bundle)
             session.execute(
                 update(CatalogVersionRecord)
                 .where(CatalogVersionRecord.is_active.is_(True))
                 .values(is_active=False)
             )
             catalog_record.is_active = True
+            validation_report = catalog_record.validation_report
 
         return IngestResult(
             catalog_version=bundle.catalog_version,
-            validation_report=bundle.validation_report,
+            validation_report=validation_report,
+            change_report=change_report,
         )
     except SQLAlchemyError as error:
         raise CatalogValidationError(
             "catalog persistence failed; no catalog was activated"
         ) from error
-    finally:
-        engine.dispose()
+
+
+def preview_catalog_changes(
+    bundle: CatalogBundle, database_url: str
+) -> CatalogChangeReport:
+    """Report what activating this catalog would change, then undo everything.
+
+    The catalog is written inside a transaction that is always rolled back, so
+    the database is left exactly as it was and nothing is activated.
+    """
+
+    engine = get_engine(database_url)
+    try:
+        with Session(engine) as session:
+            try:
+                if session.get(CatalogVersionRecord, bundle.catalog_version):
+                    raise CatalogValidationError(
+                        "catalog_version has already been imported"
+                    )
+                _, change_report = _write_catalog(session, bundle)
+            finally:
+                session.rollback()
+    except SQLAlchemyError as error:
+        raise CatalogValidationError("catalog preview failed") from error
+    return change_report
+
+
+def _write_catalog(
+    session: Session, bundle: CatalogBundle
+) -> tuple[CatalogVersionRecord, CatalogChangeReport]:
+    """Insert an inactive catalog version and compare it with the active one."""
+
+    previous_catalog_version = session.scalars(
+        select(CatalogVersionRecord.catalog_version).where(
+            CatalogVersionRecord.is_active.is_(True)
+        )
+    ).one_or_none()
+    catalog_record = CatalogVersionRecord(
+        catalog_version=bundle.catalog_version,
+        source_hashes=list(bundle.source_hashes),
+        validation_report=bundle.validation_report,
+        is_active=False,
+    )
+    session.add(catalog_record)
+    session.flush()
+    session.add_all(_source_reference_records(bundle.source_refs))
+    session.flush()
+    session.add_all(_regional_specification_records(bundle))
+    session.flush()
+    session.add_all(_venue_records(bundle))
+    session.add_all(_menu_records(bundle))
+    session.add_all(_price_list_item_records(bundle))
+    session.add_all(_business_rule_records(bundle))
+    session.flush()
+    session.add_all(_menu_item_records(bundle))
+    session.flush()
+
+    change_report = build_change_report(
+        session, previous_catalog_version, bundle.catalog_version
+    )
+    catalog_record.validation_report = {
+        **bundle.validation_report,
+        "change_report": change_report.to_json(),
+    }
+    return catalog_record, change_report
 
 
 def _read_record_collection(value: object, name: str) -> list[dict[str, Any]]:
@@ -335,6 +398,7 @@ def _parse_records[T: BaseModel](
             document,
             collection_name,
             index,
+            record_key(collection_name, record),
             _region_identifier(record),
             _region_version(record),
             catalog_version,
@@ -369,6 +433,7 @@ def _parse_menu_items(
             document,
             "menu_items",
             index,
+            record_key("menu_items", record),
             menu.region_spec_id,
             menu.region_spec_version,
             catalog_version,
@@ -397,18 +462,31 @@ def _parse_record[T: BaseModel](
         raise CatalogValidationError(f"invalid {collection} record") from error
 
 
+def record_key(collection: str, record: Mapping[str, Any]) -> str:
+    """Return the stable, human-readable identity of one catalog record.
+
+    Example: ``price_list_items/sample-us-west/1/sample-dinner-service``.
+    """
+
+    values = [record.get(field) for field in _RECORD_KEY_FIELDS[collection]]
+    if not all(isinstance(value, str) and value for value in values):
+        raise CatalogValidationError(f"{collection} record is missing its key fields")
+    return "/".join((collection, *(str(value) for value in values)))
+
+
 def _new_source_ref(
     document: SourceDocument,
     collection: str,
     index: int,
+    key: str,
     region_spec_id: str,
     region_spec_version: str,
     catalog_version: str,
 ) -> SourceRef:
-    source_ref_id = (
-        "local-"
-        + sha256(f"{document.content_hash}:{collection}:{index}".encode()).hexdigest()
-    )
+    # Unique per catalog version (old versions are kept for re-rendering), but
+    # independent of record order and of every other record's content. The file's
+    # content hash is still stored on the reference as provenance.
+    source_ref_id = "src-" + sha256(f"{catalog_version}\x1f{key}".encode()).hexdigest()
     return SourceRef(
         source_ref_id=source_ref_id,
         provider=document.provider,

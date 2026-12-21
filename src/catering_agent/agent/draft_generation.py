@@ -11,6 +11,7 @@ from catering_agent.agent.pipeline import PipelineRequest, PipelineResult, run_p
 from catering_agent.catalog.resolution import CatalogSnapshot
 from catering_agent.domain.models import Proposal, Venue
 from catering_agent.llm.providers.base import BriefExtractionProvider
+from catering_agent.logging import get_logger
 from catering_agent.proposal.assembly import ProposalAssemblyError, assemble_proposal
 from catering_agent.proposal.persistence import (
     ProposalPersistenceError,
@@ -19,6 +20,7 @@ from catering_agent.proposal.persistence import (
 )
 from catering_agent.render.proposal import ProposalRenderError, render_proposal
 
+_log = get_logger("agent")
 _SAFE_PROPOSAL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
 
 
@@ -47,12 +49,22 @@ def generate_draft(
     """Run the bounded pipeline and persist a rendered draft when it is priced."""
 
     pipeline_result = run_pipeline(provider, snapshot, request)
+    _log.info(
+        "draft_pipeline_completed",
+        status=pipeline_result.status,
+        catalog_version=snapshot.catalog_version,
+        needs_input=[
+            f"{item.field}:{item.reason}" for item in pipeline_result.needs_input
+        ],
+    )
     if pipeline_result.status != "PRICED":
         return DraftGenerationResult(pipeline_result=pipeline_result)
     if _SAFE_PROPOSAL_ID.fullmatch(proposal_id) is None:
+        _log.warning("draft_generation_failed", error_type="unsafe_proposal_id")
         raise DraftGenerationError("proposal ID is unsafe for draft generation")
 
     venue = _resolved_venue(pipeline_result)
+    log = _log.bind(proposal_id=proposal_id)
     try:
         priced_proposal = assemble_proposal(
             pipeline_result, proposal_id, request.brief_text
@@ -70,13 +82,16 @@ def generate_draft(
         ProposalPersistenceError,
         ProposalRenderError,
     ) as error:
+        log.warning("draft_generation_failed", error_type=type(error).__name__)
         raise DraftGenerationError("draft generation failed") from error
 
     try:
         persist_rendered_proposal(rendered_proposal, database_url)
     except ProposalPersistenceError as error:
+        log.warning("draft_generation_failed", error_type=type(error).__name__)
         _remove_created_artifacts(rendered_proposal, docstore_directory)
         raise DraftGenerationError("rendered draft could not be recorded") from error
+    log.info("draft_rendered", status=rendered_proposal.status)
     return DraftGenerationResult(
         pipeline_result=pipeline_result, proposal=rendered_proposal
     )

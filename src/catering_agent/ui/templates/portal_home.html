@@ -11,7 +11,7 @@
         <label for="context_key">Approved regional context</label>
         <select id="context_key" name="context_key" required>
           {% for context in contexts %}
-            <option value="{{ loop.index0 }}">{{ context.region_spec_id }} · version {{ context.region_spec_version }} · {{ context.preferred_language }}</option>
+            <option value="{{ context.key }}">{{ context.region_spec_id }} · version {{ context.region_spec_version }} · {{ context.preferred_language }}</option>
           {% endfor %}
         </select>
         <label for="brief_text">Event brief</label>

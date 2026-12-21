@@ -65,6 +65,45 @@ def test_float_price_is_rejected_instead_of_coerced() -> None:
         parse_catalog_manifest(_document_for(payload))
 
 
+def test_source_ref_ids_ignore_record_order_and_unrelated_records() -> None:
+    original = parse_catalog_manifest(_sample_document())
+    payload = _sample_payload()
+    payload["price_list_items"].reverse()
+    unrelated = dict(payload["price_list_items"][0])
+    unrelated["sku"] = "sample-unrelated-addition"
+    payload["price_list_items"].insert(0, unrelated)
+    edited = parse_catalog_manifest(_document_for(payload))
+
+    original_ids = {
+        price.sku: price.source_ref.source_ref_id for price in original.price_list_items
+    }
+    edited_ids = {
+        price.sku: price.source_ref.source_ref_id for price in edited.price_list_items
+    }
+
+    assert original.source_hashes != edited.source_hashes
+    assert all(edited_ids[sku] == source_id for sku, source_id in original_ids.items())
+
+
+def test_source_ref_ids_are_unique_per_catalog_version() -> None:
+    payload = _sample_payload()
+    payload["catalog_version"] = "sample-next-version"
+    original = parse_catalog_manifest(_sample_document())
+    next_version = parse_catalog_manifest(_document_for(payload))
+
+    assert not {ref.source_ref_id for ref in original.source_refs} & {
+        ref.source_ref_id for ref in next_version.source_refs
+    }
+
+
+def test_record_without_key_fields_fails_closed() -> None:
+    payload = _sample_payload()
+    del payload["price_list_items"][0]["sku"]
+
+    with pytest.raises(CatalogValidationError, match="missing its key fields"):
+        parse_catalog_manifest(_document_for(payload))
+
+
 def test_cli_dry_run_validates_the_sample_without_database_access(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
